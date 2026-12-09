@@ -1308,8 +1308,39 @@ TOTAL DE PLATĂ: 118,40 lei`
             };
         }
 
+        function normalizeOcrTextForParsing(rawText) {
+            // Corectăm numai structura și câteva etichete foarte comune; nu rescriem
+            // nume de furnizori sau cifre, deoarece acestea trebuie păstrate fidel.
+            const normalizedLines = String(rawText || '')
+                .replace(/\r\n?/g, '\n')
+                .replace(/[\u00A0\u202F]/g, ' ')
+                .replace(/[‐‑‒–—]/g, '-')
+                .split('\n')
+                .map(line => line.replace(/[\t ]+/g, ' ').trim())
+                .filter(Boolean)
+                .map(line => line.replace(/^([\s|]*)(T[0O]TAL|FURNIZ[0O]R|PERI[0O]ADA|SCADEN[TȚ]A)(\s*[:|-])/i, (match, prefix, label, separator) =>
+                    prefix + label.replace(/0/g, 'O') + separator
+                ));
+
+            const output = [];
+            for (let i = 0; i < normalizedLines.length; i++) {
+                const line = normalizedLines[i];
+                const next = normalizedLines[i + 1] || '';
+                const isPageBoundary = /^---\s*Pagina\s+\d+/i.test(line) || /^---\s*Pagina\s+\d+/i.test(next);
+                const isStandaloneKnownLabel = /^(?:TOTAL\s+(?:DE\s+PLAT[ĂA]|DE\s+ACHITAT|FACTUR[ĂA]|GENERAL)|SUM[ĂA]\s+DE\s+PLAT[ĂA]|FURNIZOR|EMITENT|PERIOADA\s+DE\s+(?:FACTURARE|CONSUM)|DATA\s+SCADENT[ĂA])\s*[:|-]?$/i.test(line);
+                const nextLooksLikeValue = /^(?:[-+]?[\d][\d\s.,]*\s*(?:lei|ron)?|\d{2}[./-]\d{2}[./-]\d{4}|\d{4}-\d{2}-\d{2}|[A-ZĂÂÎȘȚ0-9][A-ZĂÂÎȘȚ0-9 .,&'()-]{2,})$/i.test(next);
+                if (isStandaloneKnownLabel && next && nextLooksLikeValue && !isPageBoundary) {
+                    output.push(line + ': ' + next);
+                    i++;
+                } else {
+                    output.push(line);
+                }
+            }
+            return output.join('\n');
+        }
+
         function parseRomanianInvoiceLocal(rawText) {
-            const sourceText = String(rawText || '');
+            const sourceText = normalizeOcrTextForParsing(rawText);
             const lines = sourceText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
             const fullLower = sourceText.toLocaleLowerCase('ro-RO');
 
