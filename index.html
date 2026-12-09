@@ -1342,8 +1342,15 @@ TOTAL DE PLATĂ: 118,40 lei`
                 if (provider.pattern.test(sourceText)) { providerName = provider.name; break; }
             }
             if (providerName === 'Furnizor Detectat din Factură') {
-                const providerLine = lines.find(line => /furnizor|emitent|s\.a\.|s\.r\.l\./i.test(line));
-                if (providerLine) providerName = providerLine.replace(/furnizor\s*[:|-]?\s*/i, '').slice(0, 48);
+                // Un rând explicit „Furnizor/Emitent” are prioritate față de orice denumire S.A./S.R.L.
+                const explicitProviderLine = lines.find(line => /^\s*(?:denumire\s+)?(?:furnizor|emitent)\s*[:|-]\s*\S/i.test(line));
+                if (explicitProviderLine) {
+                    const candidate = explicitProviderLine.replace(/^\s*(?:denumire\s+)?(?:furnizor|emitent)\s*[:|-]\s*/i, '').trim();
+                    if (candidate.length >= 3) providerName = candidate.slice(0, 60);
+                } else {
+                    const providerLine = lines.find(line => /s\.a\.|s\.r\.l\./i.test(line) && !/client|consumator|titular/i.test(line));
+                    if (providerLine) providerName = providerLine.trim().slice(0, 60);
+                }
             }
 
             const parseInvoiceDateToken = token => {
