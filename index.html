@@ -1484,10 +1484,10 @@ TOTAL DE PLATĂ: 118,40 lei`
             // Câmpuri operaționale utile în evidența facturilor; lipsurile rămân N/A.
             const invoiceDateMatch = sourceText.match(new RegExp('(?:data\\s+(?:emiterii|facturii)|emis[ăa]\\s+la)\\s*[:|-]?\\s*(' + dateToken + ')', 'i'));
             const invoiceDate = invoiceDateMatch && parseInvoiceDateToken(invoiceDateMatch[1]) ? parseInvoiceDateToken(invoiceDateMatch[1]) : 'N/A';
-            const invoiceNumberMatch = sourceText.match(/(?:factura(?:\\s+fiscal[ăa])?|nr\\.?\\s*factur[ăa]|num[ăa]r\\s+factur[ăa])\\s*(?:seria\\s+[A-Z0-9]+\\s*)?(?:nr\\.?\\s*)?[:#-]?\\s*([A-Z0-9][A-Z0-9./-]{4,})/i);
+            const invoiceNumberMatch = sourceText.match(/(?:factura(?:\s+fiscal[ăa])?|nr\.?\s*factur[ăa]|num[ăa]r\s+factur[ăa])\s*(?:seria\s+[A-Z0-9]+\s*)?(?:nr\.?\s*)?[:#-]?\s*([A-Z0-9][A-Z0-9./-]{4,})/i);
             const invoiceNumber = invoiceNumberMatch ? invoiceNumberMatch[1] : 'N/A';
-            const oldIndexMatch = sourceText.match(/index\\s+vechi[^\\d]{0,30}([0-9][0-9. ]*)/i);
-            const newIndexMatch = sourceText.match(/index\\s+nou[^\\d]{0,30}([0-9][0-9. ]*)/i);
+            const oldIndexMatch = sourceText.match(/index\s+vechi[^\d]{0,30}([0-9][0-9. ]*)/i);
+            const newIndexMatch = sourceText.match(/index\s+nou[^\d]{0,30}([0-9][0-9. ]*)/i);
             const oldIndex = oldIndexMatch ? oldIndexMatch[1].trim() : 'N/A';
             const newIndex = newIndexMatch ? newIndexMatch[1].trim() : 'N/A';
 
