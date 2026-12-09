@@ -1318,7 +1318,7 @@ TOTAL DE PLATĂ: 118,40 lei`
                 .split('\n')
                 .map(line => line.replace(/[\t ]+/g, ' ').trim())
                 .filter(Boolean)
-                .map(line => line.replace(/^([\\s|]*)(T[0O]TAL|FURNIZ[0O]R|PERI[0O]ADA|SCADEN[TȚ]A)(?=\\b)/i, (match, prefix, label) =>
+                .map(line => line.replace(/^([\s|]*)(T[0O]TAL|FURNIZ[0O]R|PERI[0O]ADA|SCADEN[TȚ]A)(?=\b)/i, (match, prefix, label) =>
                     prefix + label.replace(/0/g, 'O')
                 ));
 
