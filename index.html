@@ -1593,6 +1593,14 @@ TOTAL DE PLATĂ: 118,40 lei`
             const hasLineItems = extractedItems.length > 0;
             const reconciliationOk = hasLineItems && totalWasDetected && Math.abs(reconciliationDifference) <= 0.02;
             const tips = [];
+            const ambiguousFinancialRows = findAmbiguousFinancialRows(lines);
+            if (ambiguousFinancialRows.length) {
+                tips.push({
+                    type: 'alert',
+                    title: 'Verifică valori posibil citite greșit de OCR',
+                    description: 'Unele rânduri cu sume par să conțină caractere ambigue. Nu le-am convertit automat în valori financiare: ' + ambiguousFinancialRows.join(' · ')
+                });
+            }
             if (isEstimated) tips.push({ type: 'alert', title: 'Consum estimat detectat', description: 'Verifică indexul și transmite autocitirea în intervalul indicat de furnizor.' });
             if (!hasLineItems) {
                 tips.push({ type: 'alert', title: 'Detaliile financiare nu au fost identificate', description: totalWasDetected ? 'A fost detectat totalul, dar nu și suficiente linii de cost pentru o defalcare sigură. Verifică textul OCR.' : 'Nu au fost identificate nici totalul explicit, nici suficiente linii de cost. Verifică textul OCR și completează manual valorile.' });
@@ -1626,7 +1634,8 @@ TOTAL DE PLATĂ: 118,40 lei`
                     totalWasDetected,
                     totalEstimated: !totalWasDetected,
                     reconciliationOk,
-                    hasLineItems
+                    hasLineItems,
+                    ambiguousFinancialRows
                 },
                 tipsAndAlerts: tips
             };
@@ -1662,6 +1671,23 @@ TOTAL DE PLATĂ: 118,40 lei`
             if (!costLabel.test(label)) return null;
             const token = normalizeOcrAmountToken(labelMatch[2]);
             return token ? parseRomanianNumber(token) : null;
+        }
+
+        function findAmbiguousFinancialRows(lines) {
+            const costLabel = /\b(?:energie|consum|furnizare|distributie|transport|servicii|tarif|abonament|taxa|tva|acciza|certificate verzi|cogenerare|penalitati|dobanda|regularizare|ajustare|contributie|chirie|echipament|internet|telefonie|gaze|electricitate|canalizare|apa)\b/i;
+            const warnings = [];
+            for (const rawLine of (Array.isArray(lines) ? lines : [])) {
+                const line = String(rawLine || '').trim();
+                if (!line || isNonFinancialTechnicalRow(line) || !costLabel.test(line)) continue;
+                if (!(/\b(?:lei|ron)\b/i.test(line) || /[:=]/.test(line))) continue;
+                if (extractTrailingInvoiceAmount(line) !== null) continue;
+                const numericLikeTokens = line.match(/-?[0-9OoIl|SBbZz][0-9OoIl|SBbZz.,\s]{0,15}/g) || [];
+                const hasAmbiguousCharacter = numericLikeTokens.some(token => /\d/.test(token) && /[SBbZz]/.test(token));
+                if (!hasAmbiguousCharacter) continue;
+                warnings.push(line.slice(0, 140));
+                if (warnings.length >= 5) break;
+            }
+            return warnings;
         }
 
         function getInvoiceTotalPriority(line) {
