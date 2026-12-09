@@ -494,7 +494,8 @@
                         <h3 class="text-base font-extrabold text-navy-900 flex items-center gap-2 mb-1">
                             <i class="fa-solid fa-chart-pie text-emerald-600"></i> Consum Real vs. Taxe & Stat
                         </h3>
-                        <p class="text-xs text-slate-500 mb-5">Cât merge pe serviciul efectiv vs. taxe de rețea, accize și TVA</p>
+                        <p class="text-xs text-slate-500 mb-2">Pondere din liniile de cost identificate: serviciu/consum comparat cu taxe și alte costuri.</p>
+                        <p id="chart-basis-note" class="text-[11px] text-slate-400 mb-5">Procentele se raportează la suma liniilor recunoscute, nu la solduri sau totaluri de plată.</p>
 
                         <!-- Bara de progres segmentată -->
                         <div class="w-full h-7 bg-slate-100 rounded-full overflow-hidden flex p-0.5 border border-slate-200 mb-5">
@@ -1552,10 +1553,14 @@ TOTAL DE PLATĂ: 118,40 lei`
             actualServiceSum = roundMoney(actualServiceSum);
             taxesAndFeesSum = roundMoney(taxesAndFeesSum);
             const classifiedSum = roundMoney(actualServiceSum + taxesAndFeesSum);
-            const actualPct = totalValue > 0 ? Math.round((actualServiceSum / totalValue) * 100) : 0;
-            const taxesPct = totalValue > 0 ? Math.round((taxesAndFeesSum / totalValue) * 100) : 0;
+            // Graficul compară exclusiv liniile de cost recunoscute.
+            // Nu folosim totalul de plată ca numitor: acesta poate include solduri,
+            // credite sau ajustări care nu fac parte din defalcarea curentă.
+            const chartBase = classifiedSum > 0 ? classifiedSum : 0;
+            const actualPct = chartBase > 0 ? Math.round((actualServiceSum / chartBase) * 100) : 0;
+            const taxesPct = chartBase > 0 ? 100 - actualPct : 0;
             extractedItems.forEach(item => {
-                item.percentageOfTotal = totalValue > 0 ? Math.round((item.numericAmount / totalValue) * 10000) / 100 : 0;
+                item.percentageOfTotal = chartBase > 0 ? Math.round((item.numericAmount / chartBase) * 10000) / 100 : 0;
             });
 
             // Consum: folosim etichetele explicite, nu prima apariție a unității (care poate fi indexul contorului).
@@ -1853,6 +1858,12 @@ TOTAL DE PLATĂ: 118,40 lei`
             document.getElementById('chart-service-pct').textContent = `${actualPct}%`;
             document.getElementById('chart-taxes-val').textContent = chart.taxesAndFeesAmount || '0,00 lei';
             document.getElementById('chart-taxes-pct').textContent = `${taxesPct}%`;
+            const chartBasisNote = document.getElementById('chart-basis-note');
+            if (chartBasisNote) {
+                chartBasisNote.textContent = items.length
+                    ? `Bază de calcul: ${formatLei(linesNumericSum)} — suma liniilor de cost recunoscute. Soldurile și totalurile intermediare sunt excluse.`
+                    : 'Nu au fost identificate linii de cost suficiente pentru o comparație.';
+            }
 
             // Analiză consum & citire
             const cons = data.consumptionAnalysis || {};
