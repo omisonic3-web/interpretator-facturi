@@ -77,6 +77,9 @@
             margin: 0;
             padding: 0;
         }
+        /* Panoul OCR brut rămâne ascuns implicit; se deschide doar la cererea utilizatorului. */
+        #ocr-extracted-panel[hidden] { display: none !important; }
+
         /* Stiluri dedicate pentru Print / Export PDF */
         @media print {
             body {
@@ -415,7 +418,7 @@
             </div>
 
             <!-- Panou Text Extras (OCR / PDF) cu Editare și Re-analizare -->
-            <div id="ocr-extracted-panel" class="hidden bg-white rounded-3xl p-6 border border-amber-200 shadow-sm space-y-3">
+            <div id="ocr-extracted-panel" hidden style="display:none!important" class="hidden bg-white rounded-3xl p-6 border border-amber-200 shadow-sm space-y-3">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                         <h3 class="text-sm font-extrabold text-navy-900 flex items-center gap-2">
@@ -1740,7 +1743,10 @@ TOTAL DE PLATĂ: 118,40 lei`
 
         function toggleOcrTextPanel() {
             const panel = document.getElementById('ocr-extracted-panel');
-            panel.classList.toggle('hidden');
+            const isOpening = panel.hidden;
+            panel.hidden = !isOpening;
+            panel.classList.toggle('hidden', !isOpening);
+            panel.style.setProperty('display', isOpening ? 'block' : 'none', 'important');
         }
 
         function reanalyzeEditedText() {
@@ -1803,12 +1809,16 @@ TOTAL DE PLATĂ: 118,40 lei`
             const toggleOcrBtn = document.getElementById('toggle-ocr-text-btn');
             const ocrPanel = document.getElementById('ocr-extracted-panel');
             const editor = document.getElementById('extracted-text-editor');
+            // Rezultatul analizei este afișat fără textul OCR brut. Acesta rămâne disponibil doar la cerere.
+            ocrPanel.hidden = true;
+            ocrPanel.classList.add('hidden');
+            ocrPanel.style.setProperty('display', 'none', 'important');
             if (rawExtractedText && rawExtractedText.trim().length > 0) {
                 toggleOcrBtn.classList.remove('hidden');
                 editor.value = rawExtractedText;
             } else {
                 toggleOcrBtn.classList.add('hidden');
-                ocrPanel.classList.add('hidden');
+                editor.value = '';
             }
 
             // Header & TL;DR
