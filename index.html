@@ -1,0 +1,2102 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interpretator Facturi — Înțelege clar ce și pentru ce plătești</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tesseract.js v5 pentru OCR local direct în browser (fără AI / fără server extern) -->
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <!-- PDF.js pentru extragerea rapidă a textului din PDF-uri digitale -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        navy: {
+                            800: '#1e293b',
+                            900: '#0f172a',
+                            950: '#090d16'
+                        },
+                        emerald: {
+                            50: '#ecfdf5',
+                            100: '#d1fae5',
+                            500: '#10b981',
+                            600: '#059669',
+                            700: '#047857',
+                        }
+                    }
+                }
+            }
+        };
+        if (window.pdfjsLib) {
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        }
+    </script>
+    <style>
+        @keyframes pulse-slow {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.6; }
+        }
+        .animate-pulse-slow {
+            animation: pulse-slow 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        .fade-in {
+            animation: fadeIn 0.35s ease-out forwards;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .chevron-rotate {
+            transition: transform 0.25s ease;
+        }
+        .chevron-open {
+            transform: rotate(180deg);
+        }
+        /* Input file nativ complet accesibil fără display:none (compatibil Android WebView, Safari iOS și iframe) */
+        .native-file-overlay {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            opacity: 0;
+            cursor: pointer;
+            z-index: 20;
+            margin: 0;
+            padding: 0;
+        }
+        /* Stiluri dedicate pentru Print / Export PDF */
+        @media print {
+            body {
+                background: #ffffff !important;
+                color: #0f172a !important;
+            }
+            header, footer, #input-section, #loading-section, #notification-banner,
+            .no-print, #ocr-extracted-panel, #toast-notification {
+                display: none !important;
+            }
+            #results-section {
+                display: block !important;
+                margin: 0 !important;
+                padding: 0 !important;
+            }
+            main {
+                max-width: 100% !important;
+                padding: 0 !important;
+                margin: 0 !important;
+            }
+            .shadow-sm, .shadow-md, .shadow-lg {
+                box-shadow: none !important;
+            }
+            [id^="line-body-"] {
+                display: block !important;
+            }
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans antialiased min-h-screen flex flex-col selection:bg-emerald-100 selection:text-emerald-900">
+
+    <!-- Header / Bară de navigare -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            <div class="flex items-center gap-3 cursor-pointer" onclick="resetApp()">
+                <div class="w-10 h-10 rounded-xl bg-navy-900 flex items-center justify-center text-emerald-400 shadow-sm">
+                    <i class="fa-solid fa-file-invoice-dollar text-lg"></i>
+                </div>
+                <div>
+                    <span class="font-extrabold text-lg tracking-tight text-navy-900 block leading-none">Interpretator Facturi</span>
+                    <span class="text-xs text-slate-500 font-medium">Fără jargon. Pe înțelesul tuturor.</span>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <span id="engine-status-badge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <i class="fa-solid fa-microchip"></i> OCR Local (Fără AI)
+                </span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Container Principal -->
+    <main class="flex-grow max-w-5xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
+
+        <!-- Mesaje de eroare / notificare -->
+        <div id="notification-banner" class="hidden mb-6 rounded-2xl p-4 border flex items-start gap-3 fade-in" role="alert">
+            <i id="notification-icon" class="fa-solid fa-circle-exclamation mt-0.5 text-lg"></i>
+            <div class="flex-1">
+                <h4 id="notification-title" class="font-bold text-sm">Atenție</h4>
+                <p id="notification-message" class="text-sm mt-0.5 leading-relaxed"></p>
+                <div id="notification-actions" class="mt-3 hidden flex flex-wrap gap-2">
+                    <button type="button" onclick="runFallbackDemoFromError()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-navy-900 text-white hover:bg-navy-800 transition-colors">
+                        <i class="fa-solid fa-play mr-1"></i> Încearcă modul demo / simulare
+                    </button>
+                </div>
+            </div>
+            <button type="button" onclick="hideNotification()" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+
+        <!-- SECȚIUNEA 1: Încărcare / Introducere Factură -->
+        <section id="input-section" class="fade-in">
+            <!-- Hero introductiv -->
+            <div class="text-center max-w-2xl mx-auto mb-7">
+                <h1 class="text-2xl sm:text-4xl font-extrabold text-navy-900 tracking-tight mb-3">
+                    Nu mai plăti „în orb”. Înțelege fiecare leu de pe factură.
+                </h1>
+                <p class="text-slate-600 text-sm sm:text-base leading-relaxed">
+                    Încarcă o poză, un PDF sau lipește textul facturii de curent, gaze, apă sau internet. Îți traducem instant termenii complicați și sumele în română simplă.
+                </p>
+            </div>
+
+            <!-- Exemple Gata de Testat (1-Click) -->
+            <div class="mb-7">
+                <div class="flex items-center justify-center gap-2 mb-3">
+                    <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Exemple Gata de Testat (1-Click):</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-3xl mx-auto">
+                    <button type="button" onclick="loadSampleBill('electric')" class="group flex items-center gap-3 p-3.5 bg-white hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-400 rounded-2xl text-left transition-all shadow-sm">
+                        <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                            <span class="text-lg">⚡</span>
+                        </div>
+                        <div class="min-w-0">
+                            <p class="text-sm font-bold text-navy-900 truncate">Energie Electrică</p>
+                            <p class="text-xs text-slate-500 truncate">Hidroelectrica (357,10 lei)</p>
+                        </div>
+                    </button>
+
+                    <button type="button" onclick="loadSampleBill('gas')" class="group flex items-center gap-3 p-3.5 bg-white hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-400 rounded-2xl text-left transition-all shadow-sm">
+                        <div class="w-10 h-10 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                            <span class="text-lg">🔥</span>
+                        </div>
+                        <div class="min-w-0">
+                            <p class="text-sm font-bold text-navy-900 truncate">Gaze Naturale</p>
+                            <p class="text-xs text-slate-500 truncate">Engie România (489,10 lei)</p>
+                        </div>
+                    </button>
+
+                    <button type="button" onclick="loadSampleBill('telecom')" class="group flex items-center gap-3 p-3.5 bg-white hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-400 rounded-2xl text-left transition-all shadow-sm">
+                        <div class="w-10 h-10 rounded-xl bg-purple-100 text-purple-600 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                            <span class="text-lg">📱</span>
+                        </div>
+                        <div class="min-w-0">
+                            <p class="text-sm font-bold text-navy-900 truncate">Internet & Mobil</p>
+                            <p class="text-xs text-slate-500 truncate">Digi România (118,40 lei)</p>
+                        </div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Card Principal de Input -->
+            <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden max-w-3xl mx-auto">
+                <!-- Selector Mod de Analiză -->
+                <div class="px-6 sm:px-8 pt-5 pb-4 bg-slate-50/90 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                        <span class="text-xs font-extrabold uppercase tracking-wider text-navy-900 block">Mod de interpretare</span>
+                        <span id="mode-helper-text" class="text-xs text-slate-500">Rulează 100% local în browser (Tesseract OCR + Reguli RO), fără AI și fără trimitere de poze la server.</span>
+                    </div>
+                    <div class="inline-flex rounded-xl bg-slate-200/80 p-1 shrink-0" role="group" aria-label="Mod de interpretare">
+                        <button id="mode-local-btn" type="button" onclick="setAnalysisMode('local')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-emerald-600 text-white shadow-sm">
+                            <i class="fa-solid fa-microchip mr-1"></i> OCR Local + Reguli (Fără AI)
+                        </button>
+                        <button id="mode-ai-btn" type="button" onclick="setAnalysisMode('ai')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-700 hover:text-navy-900">
+                            <i class="fa-solid fa-sparkles mr-1"></i> AI Multimodal + Fallback OCR
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Tab-uri selecție metodă -->
+                <div class="grid grid-cols-2 border-b border-slate-200 bg-slate-100/80 p-1.5 gap-1.5">
+                    <button id="tab-upload" type="button" onclick="switchTab('upload')" class="flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-bold transition-all bg-white text-navy-900 shadow-sm">
+                        <i class="fa-solid fa-cloud-arrow-up text-emerald-600"></i> <span>Încarcă Fișier (Poză / PDF)</span>
+                    </button>
+                    <button id="tab-text" type="button" onclick="switchTab('text')" class="flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold text-slate-600 hover:text-navy-900 transition-all">
+                        <i class="fa-solid fa-align-left text-slate-400"></i> <span>Lipește Textul Facturii</span>
+                    </button>
+                </div>
+
+                <div class="p-6 sm:p-8">
+                    <!-- Panel 1: Upload Fișier (Reparat complet pentru desktop, mobil, Android WebView & iframe) -->
+                    <div id="panel-upload" class="space-y-5">
+                        <!-- Zona Dropzone cu <input type="file"> nativ suprapus complet (z-index: 20, opacity: 0, fără display:none) -->
+                        <div id="drop-zone" class="relative border-2 border-dashed border-slate-300 hover:border-emerald-500 bg-slate-50/70 hover:bg-emerald-50/30 rounded-2xl p-6 sm:p-8 text-center cursor-pointer transition-all flex flex-col items-center justify-center min-h-[250px] overflow-hidden">
+                            
+                            <!-- Input nativ suprapus direct peste întreaga zonă de dropzone -->
+                            <input
+                                type="file"
+                                id="fileInput"
+                                name="billFile"
+                                class="native-file-overlay"
+                                accept="image/png,image/jpeg,image/webp,application/pdf,.png,.jpg,.jpeg,.webp,.pdf"
+                                aria-label="Alege fișier poză sau PDF cu factura"
+                            >
+
+                            <!-- Conținut vizual când NU este încărcat un fișier -->
+                            <div id="upload-placeholder" class="relative z-10 flex flex-col items-center pointer-events-none">
+                                <div class="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mb-4 text-2xl shadow-inner">
+                                    <i class="fa-solid fa-file-arrow-up"></i>
+                                </div>
+                                <p class="text-base font-bold text-navy-900 mb-1.5">
+                                    Trage factura aici sau apasă pentru a selecta
+                                </p>
+                                <p class="text-xs text-slate-500 max-w-sm mb-4">
+                                    Acceptăm poze (<strong class="text-slate-700">PNG, JPG, WEBP</strong>) sau documente <strong class="text-slate-700">PDF</strong>. Poți face o poză clară direct cu camera telefonului.
+                                </p>
+                                <span class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-navy-900 text-white text-xs sm:text-sm font-bold shadow-sm">
+                                    <i class="fa-solid fa-folder-open text-emerald-400"></i>
+                                    <span>Alege Fișier (Poză / PDF)</span>
+                                </span>
+                            </div>
+
+                            <!-- Previzualizare imediată când ESTE selectat un fișier -->
+                            <div id="file-preview-container" class="hidden relative z-10 w-full flex flex-col items-center pointer-events-none">
+                                <div id="image-preview-wrapper" class="hidden mb-3 relative max-h-52 overflow-hidden rounded-xl border border-slate-200 shadow-sm bg-white p-1">
+                                    <img id="image-preview" src="" alt="Previzualizare factură" class="max-h-48 w-auto object-contain rounded-lg">
+                                </div>
+                                <div id="pdf-preview-wrapper" class="hidden mb-3 w-16 h-16 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center text-3xl shadow-sm">
+                                    <i class="fa-solid fa-file-pdf"></i>
+                                </div>
+                                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold mb-1.5">
+                                    <i class="fa-solid fa-circle-check"></i> <span id="file-type-badge">Fișier pregătit</span>
+                                </div>
+                                <p id="file-name-display" class="text-sm font-extrabold text-navy-900 truncate max-w-full px-4"></p>
+                                <p id="file-size-display" class="text-xs text-slate-500 mt-0.5 mb-3"></p>
+                                <span class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white border border-slate-300 text-navy-900 text-xs font-bold shadow-sm">
+                                    <i class="fa-solid fa-arrows-rotate text-emerald-600"></i> Apasă oriunde aici pentru a schimba fișierul
+                                </span>
+                            </div>
+                        </div>
+
+                        <!-- Butoane secundare sub dropzone (pentru accesibilitate maximă pe orice dispozitiv) -->
+                        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <label for="fileInput" onclick="resetFileInputValue()" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-navy-900 font-bold cursor-pointer transition-colors">
+                                <i class="fa-solid fa-paperclip text-emerald-600"></i>
+                                <span id="secondary-pick-label">Alege Fișier (Poză / PDF)</span>
+                            </label>
+                            <button id="clear-file-btn" type="button" onclick="clearFile()" class="hidden inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold transition-colors">
+                                <i class="fa-solid fa-trash-can"></i> Elimină fișierul
+                            </button>
+                        </div>
+
+                        <button id="analyze-file-btn" type="button" onclick="startAnalysis()" class="w-full py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-base shadow-md shadow-emerald-600/20 transition-all flex items-center justify-center gap-2.5">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i>
+                            <span>Analizează Factura Acum</span>
+                        </button>
+                    </div>
+
+                    <!-- Panel 2: Text Lipit -->
+                    <div id="panel-text" class="hidden space-y-4">
+                        <div>
+                            <label for="bill-textarea" class="block text-sm font-bold text-navy-900 mb-2">
+                                Copiază și lipește textul sau cifrele de pe factură:
+                            </label>
+                            <textarea id="bill-textarea" rows="8" class="w-full rounded-2xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 p-4 text-sm text-slate-800 placeholder:text-slate-400 transition-all leading-relaxed" placeholder="Exemplu:&#10;Furnizor: Hidroelectrica S.A.&#10;Perioada de facturare: 01.11.2026 - 30.11.2026&#10;Total de plată: 357,10 lei&#10;Energie activă: 410 kWh x 0,2832 lei/kWh = 116,11 lei&#10;Tarif distribuție: 127,92 lei&#10;Certificate verzi: 29,73 lei&#10;TVA 19%: 57,02 lei..."></textarea>
+                            <div class="flex justify-between items-center text-xs text-slate-500 mt-1.5">
+                                <span>Sfat: Poți copia textul direct din PDF-ul facturii sau din email.</span>
+                                <button type="button" onclick="document.getElementById('bill-textarea').value = ''" class="text-slate-500 hover:text-navy-900 font-semibold underline">Golește câmpul</button>
+                            </div>
+                        </div>
+
+                        <button id="analyze-text-btn" type="button" onclick="startAnalysis()" class="w-full py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-base shadow-md shadow-emerald-600/20 transition-all flex items-center justify-center gap-2.5">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i>
+                            <span>Analizează Textul</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- SECȚIUNEA 2: Stare de Încărcare (Loading) -->
+        <section id="loading-section" class="hidden py-14 text-center max-w-lg mx-auto fade-in">
+            <div class="bg-white rounded-3xl p-8 sm:p-10 shadow-sm border border-slate-200">
+                <div class="relative w-20 h-20 mx-auto mb-6">
+                    <div class="absolute inset-0 rounded-full border-4 border-emerald-100"></div>
+                    <div class="absolute inset-0 rounded-full border-4 border-emerald-600 border-t-transparent animate-spin"></div>
+                    <div class="absolute inset-0 flex items-center justify-center text-emerald-600 text-2xl">
+                        <i class="fa-solid fa-magnifying-glass-dollar"></i>
+                    </div>
+                </div>
+                <h2 id="loading-title" class="text-xl font-extrabold text-navy-900 mb-2">Se citește documentul...</h2>
+                <p id="loading-subtitle" class="text-sm text-slate-500 animate-pulse-slow">
+                    Extragem furnizorul, perioada și sumele de plată.
+                </p>
+                <!-- Indicator pași -->
+                <div class="mt-6 flex items-center justify-center gap-2">
+                    <span id="step-dot-1" class="w-2.5 h-2.5 rounded-full bg-emerald-600 transition-all"></span>
+                    <span id="step-dot-2" class="w-2.5 h-2.5 rounded-full bg-slate-200 transition-all"></span>
+                    <span id="step-dot-3" class="w-2.5 h-2.5 rounded-full bg-slate-200 transition-all"></span>
+                </div>
+
+                <!-- Bară de progres OCR în timp real -->
+                <div id="ocr-progress-box" class="hidden mt-6 text-left bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                    <div class="flex items-center justify-between text-xs font-bold text-navy-900 mb-1.5">
+                        <span id="ocr-progress-label"><i class="fa-solid fa-eye text-emerald-600 mr-1"></i> Progres OCR Local (Tesseract.js)</span>
+                        <span id="ocr-progress-percent" class="text-emerald-700">0%</span>
+                    </div>
+                    <div class="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                        <div id="ocr-progress-bar" class="h-full bg-emerald-600 transition-all duration-200" style="width: 0%"></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- SECȚIUNEA 3: Rezultatele Analizei (Dashboard) -->
+        <section id="results-section" class="hidden space-y-6 fade-in">
+            <!-- Bară superioară cu buton de resetare și sursă analiză -->
+            <div class="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 sm:px-6 rounded-2xl border border-slate-200 shadow-sm">
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-bold bg-navy-900 text-white">
+                        <i class="fa-solid fa-file-invoice"></i> <span id="res-category">Utilități</span>
+                    </span>
+                    <span id="res-source-mode" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <i class="fa-solid fa-check-circle"></i> Analiză completă
+                    </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button id="toggle-ocr-text-btn" type="button" onclick="toggleOcrTextPanel()" class="hidden inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-navy-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition-colors">
+                        <i class="fa-solid fa-file-lines text-amber-700"></i> Text OCR / Editează
+                    </button>
+                    <button type="button" onclick="resetApp()" class="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-sm font-bold text-navy-900 bg-slate-100 hover:bg-slate-200 transition-colors">
+                        <i class="fa-solid fa-rotate-left"></i> Analizează altă factură
+                    </button>
+                </div>
+            </div>
+
+            <!-- BARĂ RAPIDĂ DE EXPORT (SUS) -->
+            <div class="no-print bg-white p-4 sm:px-6 rounded-2xl border border-emerald-200/80 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                        <i class="fa-solid fa-file-export"></i>
+                    </div>
+                    <div>
+                        <span class="text-sm font-extrabold text-navy-900 block leading-tight">Exportă rezultatul analizei</span>
+                        <span class="text-xs text-slate-500">Salvează raportul sau trimite-l rapid pe WhatsApp / Email</span>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" onclick="exportAsPdfPrint()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors">
+                        <i class="fa-solid fa-file-pdf"></i> PDF / Print
+                    </button>
+                    <button type="button" onclick="exportAsCsv()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors">
+                        <i class="fa-solid fa-file-excel"></i> Excel (.CSV)
+                    </button>
+                    <button type="button" onclick="exportAsJson()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-navy-900 border border-slate-200 transition-colors">
+                        <i class="fa-solid fa-code"></i> JSON
+                    </button>
+                    <button type="button" onclick="copySummaryToClipboard()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-navy-900 hover:bg-navy-800 text-white transition-colors shadow-sm">
+                        <i class="fa-solid fa-copy text-emerald-400"></i> Copiază Rezumat
+                    </button>
+                </div>
+            </div>
+
+            <!-- Panou Text Extras (OCR / PDF) cu Editare și Re-analizare -->
+            <div id="ocr-extracted-panel" class="hidden bg-white rounded-3xl p-6 border border-amber-200 shadow-sm space-y-3">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                        <h3 class="text-sm font-extrabold text-navy-900 flex items-center gap-2">
+                            <i class="fa-solid fa-text-height text-amber-600"></i> Text Extras din Document (Editabil)
+                        </h3>
+                        <p class="text-xs text-slate-500">
+                            Poți corecta eventualele litere sau cifre greșite de scanare și poți re-analiza instant sumele și explicațiile.
+                        </p>
+                    </div>
+                    <button type="button" onclick="reanalyzeEditedText()" class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shrink-0">
+                        <i class="fa-solid fa-arrows-rotate"></i> Re-analizează sumele și textul
+                    </button>
+                </div>
+                <textarea id="extracted-text-editor" rows="6" class="w-full rounded-2xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 p-3.5 text-xs sm:text-sm font-mono text-slate-800 bg-slate-50/60"></textarea>
+            </div>
+
+            <!-- 1. CARD PRINCIPAL (PE SCURT / TL;DR) -->
+            <div class="bg-navy-900 text-white rounded-3xl p-6 sm:p-8 shadow-lg relative overflow-hidden">
+                <div class="absolute -right-10 -top-10 w-52 h-52 rounded-full bg-emerald-500/10 blur-2xl pointer-events-none"></div>
+
+                <div class="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6 border-b border-slate-800">
+                    <div>
+                        <p class="text-emerald-400 text-xs font-bold uppercase tracking-wider mb-1">Pe scurt (TL;DR)</p>
+                        <h2 id="res-provider" class="text-2xl sm:text-3xl font-extrabold tracking-tight">Furnizor Servicii</h2>
+                        <p id="res-period" class="text-slate-300 text-sm mt-1.5 flex items-center gap-2">
+                            <i class="fa-regular fa-calendar text-emerald-400"></i> <span>Perioada: -</span>
+                        </p>
+                    </div>
+                    <div class="bg-navy-800 border border-slate-700 rounded-2xl p-4 sm:px-6 text-left md:text-right shrink-0">
+                        <span class="text-xs text-slate-400 block font-semibold uppercase tracking-wide">Total de plată</span>
+                        <span id="res-total" class="text-3xl sm:text-4xl font-extrabold text-emerald-400 tracking-tight block my-0.5">0,00 lei</span>
+                        <span id="res-due-date" class="text-xs text-slate-300 block font-medium">
+                            Scadent la: -
+                        </span>
+                    </div>
+                </div>
+
+                <!-- Carduri Comparative Sume (Servicii Reale vs. Taxe & TVA vs. Total Linii Identificate) -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 my-5">
+                    <div class="bg-navy-800/90 border border-slate-700/80 rounded-2xl p-4">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400 block">Consum / Servicii Reale</span>
+                        <span id="hero-service-amount" class="text-xl font-extrabold text-white block mt-1">0,00 lei</span>
+                        <span id="hero-service-pct" class="text-xs text-slate-400">0% din total</span>
+                    </div>
+                    <div class="bg-navy-800/90 border border-slate-700/80 rounded-2xl p-4">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-amber-400 block">Taxe, Rețea & TVA</span>
+                        <span id="hero-taxes-amount" class="text-xl font-extrabold text-white block mt-1">0,00 lei</span>
+                        <span id="hero-taxes-pct" class="text-xs text-slate-400">0% din total</span>
+                    </div>
+                    <div class="bg-navy-800/90 border border-slate-700/80 rounded-2xl p-4">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-sky-400 block">Total Linii Identificate</span>
+                        <span id="hero-lines-sum" class="text-xl font-extrabold text-white block mt-1">0,00 lei</span>
+                        <span id="hero-lines-status" class="text-xs text-slate-400">Verificare sume</span>
+                    </div>
+                </div>
+
+                <div class="pt-4 border-t border-slate-800 flex items-start gap-3.5">
+                    <div class="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <i class="fa-solid fa-comment-dots text-lg"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">Ce plătești de fapt și la ce să fii atent:</h3>
+                        <p id="res-tldr-explanation" class="text-base sm:text-lg text-slate-100 leading-relaxed font-medium">
+                            Explicația pe scurt a facturii.
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. BARĂ VIZUALĂ: CONSUM REAL VS. TAXE & STAT + TIP CITIRE & PREȚ UNITAR -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <!-- Bară Vizuală: Consum Real vs. Taxe & Stat -->
+                <div class="lg:col-span-6 bg-white rounded-3xl p-6 border border-slate-200 shadow-sm flex flex-col justify-between">
+                    <div>
+                        <h3 class="text-base font-extrabold text-navy-900 flex items-center gap-2 mb-1">
+                            <i class="fa-solid fa-chart-pie text-emerald-600"></i> Consum Real vs. Taxe & Stat
+                        </h3>
+                        <p class="text-xs text-slate-500 mb-5">Cât merge pe serviciul efectiv vs. taxe de rețea, accize și TVA</p>
+
+                        <!-- Bara de progres segmentată -->
+                        <div class="w-full h-7 bg-slate-100 rounded-full overflow-hidden flex p-0.5 border border-slate-200 mb-5">
+                            <div id="bar-actual-cost" style="width: 50%" class="bg-emerald-500 h-full rounded-l-full transition-all duration-700 flex items-center justify-center text-xs font-bold text-white">50%</div>
+                            <div id="bar-taxes-fees" style="width: 50%" class="bg-navy-800 h-full rounded-r-full transition-all duration-700 flex items-center justify-center text-xs font-bold text-white">50%</div>
+                        </div>
+
+                        <div class="space-y-3">
+                            <div class="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/70 border border-emerald-100">
+                                <div class="flex items-center gap-2.5">
+                                    <span class="w-3.5 h-3.5 rounded-full bg-emerald-500 shrink-0"></span>
+                                    <div>
+                                        <span class="text-xs font-extrabold text-navy-900 block">Serviciu / Consum efectiv</span>
+                                        <span class="text-[11px] text-slate-500">Energie activă, gaz furnizat sau abonament</span>
+                                    </div>
+                                </div>
+                                <div class="text-right">
+                                    <span id="chart-service-val" class="text-sm font-extrabold text-emerald-700 block">0,00 lei</span>
+                                    <span id="chart-service-pct" class="text-[11px] font-bold text-emerald-600">0%</span>
+                                </div>
+                            </div>
+
+                            <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-100/80 border border-slate-200">
+                                <div class="flex items-center gap-2.5">
+                                    <span class="w-3.5 h-3.5 rounded-full bg-navy-800 shrink-0"></span>
+                                    <div>
+                                        <span class="text-xs font-extrabold text-navy-900 block">Taxe, TVA, Rețea & Penalități</span>
+                                        <span class="text-[11px] text-slate-500">Transport, distribuție, certificate verzi, TVA</span>
+                                    </div>
+                                </div>
+                                <div class="text-right">
+                                    <span id="chart-taxes-val" class="text-sm font-extrabold text-navy-900 block">0,00 lei</span>
+                                    <span id="chart-taxes-pct" class="text-[11px] font-bold text-slate-600">0%</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Card Consum, Preț Unitar și Tip Citire -->
+                <div class="lg:col-span-6 bg-white rounded-3xl p-6 border border-slate-200 shadow-sm flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-4">
+                            <h3 class="text-base font-extrabold text-navy-900 flex items-center gap-2">
+                                <i class="fa-solid fa-gauge-high text-emerald-600"></i> Analiză Consum & Citire
+                            </h3>
+                            <span id="reading-badge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                                <i class="fa-solid fa-check"></i> Citire confirmată
+                            </span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3 mb-4">
+                            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                                <span class="text-[11px] font-bold uppercase text-slate-500 block">Consum / Cantitate</span>
+                                <span id="res-consumption-total" class="text-base sm:text-lg font-extrabold text-navy-900 block mt-0.5">-</span>
+                            </div>
+                            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                                <span class="text-[11px] font-bold uppercase text-slate-500 block">Preț Unitar Efectiv</span>
+                                <span id="res-unit-price" class="text-base sm:text-lg font-extrabold text-emerald-700 block mt-0.5">-</span>
+                            </div>
+                        </div>
+
+                        <div id="reading-explanation-box" class="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-700 leading-relaxed">
+                            Explicație mod de citire contor.
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 3. DEFALCARE LINIE CU LINIE -->
+            <div class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-sm">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+                    <div>
+                        <h3 class="text-lg sm:text-xl font-extrabold text-navy-900 flex items-center gap-2">
+                            <i class="fa-solid fa-list-check text-emerald-600"></i> Defalcare Linie cu Linie (Ce și pentru ce plătești)
+                        </h3>
+                        <p class="text-xs text-slate-500 mt-0.5">Fiecare rând de pe factură tradus în română simplă, cu suma exactă și ponderea în total.</p>
+                    </div>
+                    <button type="button" onclick="toggleAllLineItems()" class="no-print text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 px-3.5 py-2 rounded-xl self-start sm:self-auto">
+                        Extinde / Restrânge toate
+                    </button>
+                </div>
+
+                <!-- Container pentru cardurile expandabile -->
+                <div id="res-line-items" class="space-y-3">
+                    <!-- Populat dinamic via JS -->
+                </div>
+            </div>
+
+            <!-- 4. SFATURI PRACTICE PENTRU ECONOMISIRE / ATENȚIONĂRI -->
+            <div class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-sm">
+                <h3 class="text-lg sm:text-xl font-extrabold text-navy-900 flex items-center gap-2 mb-4">
+                    <i class="fa-solid fa-lightbulb text-amber-500"></i> Sfaturi Practice pentru Economisire & Atenționări
+                </h3>
+                <div id="res-tips-list" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <!-- Populat dinamic via JS -->
+                </div>
+            </div>
+
+            <!-- 5. SECȚIUNE COMPLETĂ DE EXPORT LA FINALUL RAPORTULUI -->
+            <div class="no-print bg-navy-900 text-white rounded-3xl p-6 sm:p-8 shadow-md border border-slate-800">
+                <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+                    <div>
+                        <span class="text-emerald-400 text-xs font-bold uppercase tracking-wider">Păstrează sau distribuie raportul</span>
+                        <h3 class="text-lg sm:text-xl font-extrabold mt-0.5 flex items-center gap-2">
+                            <i class="fa-solid fa-download text-emerald-400"></i> Opțiuni de Export & Partajare
+                        </h3>
+                        <p class="text-xs sm:text-sm text-slate-300 mt-1">
+                            Descarcă interpretarea completă a facturii pentru arhiva personală sau trimite rezumatul familiei.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <button type="button" onclick="exportAsPdfPrint()" class="group p-4 rounded-2xl bg-navy-800 hover:bg-slate-800 border border-slate-700 hover:border-rose-400/60 text-left transition-all flex flex-col justify-between gap-3">
+                        <div class="w-10 h-10 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center text-lg group-hover:scale-105 transition-transform">
+                            <i class="fa-solid fa-file-pdf"></i>
+                        </div>
+                        <div>
+                            <span class="font-bold text-sm text-white block">Export PDF / Print</span>
+                            <span class="text-xs text-slate-400 block mt-0.5">Raport formatat curat pentru salvare PDF</span>
+                        </div>
+                    </button>
+
+                    <button type="button" onclick="exportAsCsv()" class="group p-4 rounded-2xl bg-navy-800 hover:bg-slate-800 border border-slate-700 hover:border-emerald-400/60 text-left transition-all flex flex-col justify-between gap-3">
+                        <div class="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-lg group-hover:scale-105 transition-transform">
+                            <i class="fa-solid fa-file-excel"></i>
+                        </div>
+                        <div>
+                            <span class="font-bold text-sm text-white block">Export Excel (.CSV)</span>
+                            <span class="text-xs text-slate-400 block mt-0.5">Tabel complet cu sume, procente și explicații</span>
+                        </div>
+                    </button>
+
+                    <button type="button" onclick="exportAsJson()" class="group p-4 rounded-2xl bg-navy-800 hover:bg-slate-800 border border-slate-700 hover:border-blue-400/60 text-left transition-all flex flex-col justify-between gap-3">
+                        <div class="w-10 h-10 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center text-lg group-hover:scale-105 transition-transform">
+                            <i class="fa-solid fa-file-code"></i>
+                        </div>
+                        <div>
+                            <span class="font-bold text-sm text-white block">Export Date (.JSON)</span>
+                            <span class="text-xs text-slate-400 block mt-0.5">Structură completă pentru evidență digitală</span>
+                        </div>
+                    </button>
+
+                    <button type="button" onclick="copySummaryToClipboard()" class="group p-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-500 text-left transition-all flex flex-col justify-between gap-3 shadow-sm">
+                        <div class="w-10 h-10 rounded-xl bg-white/20 text-white flex items-center justify-center text-lg group-hover:scale-105 transition-transform">
+                            <i class="fa-solid fa-share-nodes"></i>
+                        </div>
+                        <div>
+                            <span class="font-bold text-sm text-white block">Copiază Rezumatul</span>
+                            <span class="text-xs text-emerald-100 block mt-0.5">Gata de lipit pe WhatsApp sau Email</span>
+                        </div>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Toast Notification pentru confirmare acțiuni export -->
+    <div id="toast-notification" class="no-print fixed bottom-5 right-5 z-50 hidden max-w-sm bg-navy-900 text-white px-4 py-3.5 rounded-2xl shadow-xl border border-slate-700 flex items-center gap-3 fade-in" role="status" aria-live="polite">
+        <div class="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+            <i id="toast-icon" class="fa-solid fa-circle-check"></i>
+        </div>
+        <div class="text-xs sm:text-sm font-semibold leading-snug" id="toast-message">
+            Export realizat cu succes!
+        </div>
+    </div>
+
+    <!-- Footer -->
+    <footer class="bg-white border-t border-slate-200 mt-12 py-6">
+        <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+            <p>© 2026 Interpretator Facturi. Creat pentru transparență financiară în România.</p>
+            <p>Notă: Explicațiile au scop informativ pentru a te ajuta să înțelegi structura facturilor.</p>
+        </div>
+    </footer>
+
+    <script>
+        // ==========================================
+        // 1. EXEMPLE PREDEFINITE & ANALIZE INSTANTANEE
+        // ==========================================
+        const SAMPLE_BILLS = {
+            electric: `FURNIZOR: S.P.E.E.H. HIDROELECTRICA S.A.
+Factură fiscală nr. HE2026-8849201 | Data emiterii: 02.12.2026
+Data scadenței: 17.12.2026
+Perioada de facturare: 01.11.2026 - 30.11.2026
+Loc de consum: Str. Victoriei nr. 14, Ap. 8, Târgu Jiu
+Index vechi (citire distribuitor): 14.210 kWh | Index nou (estimat furnizor): 14.620 kWh
+Consum total facturat: 410 kWh
+
+DETALII FACTURĂ (RON):
+1. Energie electrică activă (410 kWh x 0,28320 lei/kWh): 116,11 lei
+2. Tarif transport - componenta TG (410 kWh x 0,00382 lei/kWh): 1,57 lei
+3. Tarif transport - componenta TL (410 kWh x 0,02744 lei/kWh): 11,25 lei
+4. Tarif servicii de sistem (410 kWh x 0,00932 lei/kWh): 3,82 lei
+5. Tarif distribuție joasă tensiune Distribuție Oltenia (410 kWh x 0,31200 lei/kWh): 127,92 lei
+6. Contribuție cogenerare de înaltă eficiență (410 kWh x 0,01680 lei/kWh): 6,89 lei
+7. Certificate verzi (410 kWh x 0,07250 lei/kWh): 29,73 lei
+8. Acciză energie electrică (410 kWh x 0,00680 lei/kWh): 2,79 lei
+Baza de impozitare TVA: 300,08 lei
+TVA 19%: 57,02 lei
+Sold anterior neachitat: 0,00 lei
+TOTAL DE PLATĂ FACTURĂ CURENTĂ: 357,10 lei`,
+
+            gas: `FURNIZOR: ENGIE ROMÂNIA S.A.
+Factură Gaze Naturale nr. 1049283746 | Data emiterii: 04.12.2026
+Termen de plată: 04.01.2027
+Perioada de facturare: 01.11.2026 - 30.11.2026
+Tip citire: Autocitire transmisă de client (Index vechi: 3.450 mc -> Index nou: 3.585 mc)
+Consum măsurat: 135 mc | Putere calorifică superioară (PCS): 10,68 kWh/mc
+Energie consumată convertită: 1.441,80 kWh
+
+DETALII PRODUSE ȘI SERVICII:
+1. Furnizare gaze naturale - preț plafonat conform OUG (1.441,80 kWh x 0,26050 lei/kWh): 375,59 lei
+   (Include cost achiziție gaze, tarif transport Transgaz și tarif distribuție Distrigaz Sud Rețele)
+2. Abonament servicii tehnice / verificare periodică (Engie Comfort): 24,50 lei
+3. Acciză gaze naturale consum necomercial (1.441,80 kWh x 0,0000 lei - scutit): 0,00 lei
+Valoare fără TVA: 400,09 lei
+TVA 19%: 76,02 lei
+Penalități întârziere factură anterioară: 12,99 lei
+TOTAL GENERAL DE PLATĂ: 489,10 lei`,
+
+            telecom: `FURNIZOR: DIGI ROMÂNIA S.A.
+Factură Servicii Telecomunicații nr. DG-9928172 | Data emiterii: 01.12.2026
+Data scadentă: 21.12.2026
+Perioada facturată: 01.12.2026 - 31.12.2026 (abonament în avans) + convorbiri luna precedentă
+
+DETALII SERVICII FACTURATE:
+1. Abonament Internet Fiberlink 1000 Mbps: 33,61 lei
+2. Abonament TV Digital Popular + Echipament CAM CI+: 25,21 lei
+3. Abonament Telefonie Mobilă Optim Nelimitat (2 numere x 16,81 lei): 33,62 lei
+4. Costuri suplimentare - Apeluri internaționale / Numere cu suprataxă (0900): 7,06 lei
+Total bază impozabilă: 99,50 lei
+TVA 19%: 18,90 lei
+TOTAL DE PLATĂ: 118,40 lei`
+        };
+
+        // 2. STARE GLOBALĂ & INIȚIALIZARE UPLOAD NATIV
+        // ==========================================
+        let currentTab = 'upload';
+        let analysisMode = 'local'; // Implicit 'local' (OCR Local + Reguli Fără AI)
+        let uploadedFile = null;
+        let loadingInterval = null;
+        let lastExtractedRawText = '';
+        let currentAnalysisData = null;
+        let currentAnalysisModeLabel = '';
+        let toastTimeout = null;
+        let allExpanded = false;
+
+        document.addEventListener('DOMContentLoaded', () => {
+            initFileUploadHandlers();
+        });
+
+        function resetFileInputValue() {
+            const fileInput = document.getElementById('fileInput');
+            if (fileInput) {
+                fileInput.value = '';
+            }
+        }
+
+        function initFileUploadHandlers() {
+            const dropZone = document.getElementById('drop-zone');
+            const fileInput = document.getElementById('fileInput');
+
+            if (!dropZone || !fileInput) return;
+
+            // Resetăm valoarea la fiecare click/pointerdown pentru a permite reîncărcarea aceluiași fișier
+            fileInput.addEventListener('click', () => {
+                fileInput.value = '';
+            });
+
+            // Ascultăm atât 'change' cât și 'input' pentru compatibilitate maximă pe Android WebView / iOS / Desktop
+            fileInput.addEventListener('change', (e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                    handleFileSelection(e.target.files[0]);
+                }
+            });
+
+            // Feedback vizual drag & drop
+            ['dragenter', 'dragover'].forEach(evtName => {
+                dropZone.addEventListener(evtName, (e) => {
+                    e.preventDefault();
+                    dropZone.classList.add('border-emerald-500', 'bg-emerald-50/50', 'scale-[1.01]');
+                });
+            });
+
+            ['dragleave', 'drop'].forEach(evtName => {
+                dropZone.addEventListener(evtName, (e) => {
+                    e.preventDefault();
+                    dropZone.classList.remove('border-emerald-500', 'bg-emerald-50/50', 'scale-[1.01]');
+                });
+            });
+
+            dropZone.addEventListener('drop', (e) => {
+                if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    handleFileSelection(e.dataTransfer.files[0]);
+                }
+            });
+        }
+
+        function handleFileSelection(file) {
+            hideNotification();
+            const fileNameLower = (file.name || '').toLowerCase();
+            const imageExtOk = /\.(png|jpe?g|webp)$/i.test(fileNameLower);
+            const imageMimeOk = ['image/png', 'image/jpeg', 'image/webp'].includes((file.type || '').toLowerCase());
+            const pdfExtOk = fileNameLower.endsWith('.pdf');
+            const pdfMimeOk = (file.type || '').toLowerCase() === 'application/pdf';
+            // Acceptăm doar formatele raster/PDF suportate; SVG și tipurile MIME generice sunt respinse.
+            const isImage = imageExtOk && (!file.type || imageMimeOk);
+            const isPdf = pdfExtOk && (!file.type || pdfMimeOk);
+
+            if (!isImage && !isPdf) {
+                showNotification(
+                    'Format neacceptat',
+                    'Te rugăm să încarci o imagine (PNG, JPG, WEBP) sau un document PDF.',
+                    'error'
+                );
+                return;
+            }
+
+            if (!Number.isFinite(file.size) || file.size <= 0) {
+                showNotification('Fișier invalid', 'Fișierul este gol sau nu poate fi citit.', 'error');
+                return;
+            }
+
+            if (file.size > 20 * 1024 * 1024) {
+                showNotification(
+                    'Fișier prea mare',
+                    'Dimensiunea maximă acceptată este de 20 MB.',
+                    'error'
+                );
+                return;
+            }
+
+            uploadedFile = file;
+
+            // Actualizare UI imediată
+            document.getElementById('upload-placeholder').classList.add('hidden');
+            document.getElementById('file-preview-container').classList.remove('hidden');
+            document.getElementById('clear-file-btn').classList.remove('hidden');
+            document.getElementById('secondary-pick-label').textContent = 'Schimbă fișierul';
+
+            document.getElementById('file-name-display').textContent = file.name;
+            const sizeStr = file.size >= 1024 * 1024
+                ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+                : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+            const extLabel = isPdf ? 'Document PDF' : `Imagine ${(file.type.split('/')[1] || 'FOTO').toUpperCase()}`;
+            document.getElementById('file-size-display').textContent = `${extLabel} • ${sizeStr}`;
+            document.getElementById('file-type-badge').textContent = isPdf ? 'PDF încărcat cu succes' : 'Imagine încărcată cu succes';
+
+            const imgWrapper = document.getElementById('image-preview-wrapper');
+            const pdfWrapper = document.getElementById('pdf-preview-wrapper');
+            const imgPreview = document.getElementById('image-preview');
+
+            if (isImage) {
+                pdfWrapper.classList.add('hidden');
+                imgWrapper.classList.remove('hidden');
+                const reader = new FileReader();
+                reader.onload = (ev) => {
+                    imgPreview.src = ev.target.result;
+                };
+                reader.readAsDataURL(file);
+            } else {
+                imgWrapper.classList.add('hidden');
+                pdfWrapper.classList.remove('hidden');
+                imgPreview.src = '';
+            }
+
+            showToast(`Fișier selectat: ${file.name}`);
+        }
+
+        function clearFile() {
+            uploadedFile = null;
+            const fileInput = document.getElementById('fileInput');
+            if (fileInput) fileInput.value = '';
+
+            document.getElementById('file-preview-container').classList.add('hidden');
+            document.getElementById('image-preview-wrapper').classList.add('hidden');
+            document.getElementById('pdf-preview-wrapper').classList.add('hidden');
+            document.getElementById('image-preview').src = '';
+            document.getElementById('upload-placeholder').classList.remove('hidden');
+            document.getElementById('clear-file-btn').classList.add('hidden');
+            document.getElementById('secondary-pick-label').textContent = 'Alege Fișier (Poză / PDF)';
+            hideNotification();
+        }
+
+        // ==========================================
+        // 3. NAVIGARE TAB-URI & MODURI DE ANALIZĂ
+        // ==========================================
+        function setAnalysisMode(mode) {
+            analysisMode = mode;
+            const localBtn = document.getElementById('mode-local-btn');
+            const aiBtn = document.getElementById('mode-ai-btn');
+            const helperText = document.getElementById('mode-helper-text');
+            const badge = document.getElementById('engine-status-badge');
+
+            if (mode === 'local') {
+                localBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-emerald-600 text-white shadow-sm';
+                aiBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-700 hover:text-navy-900';
+                helperText.textContent = 'Rulează 100% local în browser (Tesseract OCR + Reguli RO), fără AI și fără trimitere de poze la server.';
+                badge.innerHTML = '<i class="fa-solid fa-microchip"></i> OCR Local (Fără AI)';
+            } else {
+                aiBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-navy-900 text-white shadow-sm';
+                localBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-700 hover:text-navy-900';
+                helperText.textContent = 'Folosește Gemini Multimodal dacă este disponibil, cu fallback automat la OCR local + parser regex.';
+                badge.innerHTML = '<i class="fa-solid fa-sparkles"></i> AI Multimodal + OCR';
+            }
+        }
+
+        function switchTab(tab) {
+            currentTab = tab;
+            hideNotification();
+            const tabUpload = document.getElementById('tab-upload');
+            const tabText = document.getElementById('tab-text');
+            const panelUpload = document.getElementById('panel-upload');
+            const panelText = document.getElementById('panel-text');
+
+            if (tab === 'upload') {
+                tabUpload.className = 'flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-bold transition-all bg-white text-navy-900 shadow-sm';
+                tabText.className = 'flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold text-slate-600 hover:text-navy-900 transition-all';
+                panelUpload.classList.remove('hidden');
+                panelText.classList.add('hidden');
+            } else {
+                tabText.className = 'flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-bold transition-all bg-white text-navy-900 shadow-sm';
+                tabUpload.className = 'flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold text-slate-600 hover:text-navy-900 transition-all';
+                panelText.classList.remove('hidden');
+                panelUpload.classList.add('hidden');
+            }
+        }
+
+        function loadSampleBill(key) {
+            hideNotification();
+            const sampleText = SAMPLE_BILLS[key];
+            if (!sampleText) return;
+
+            document.getElementById('bill-textarea').value = sampleText;
+            lastExtractedRawText = sampleText;
+
+            startLoadingAnimation('Se analizează exemplul...', 'Rulăm același motor de interpretare folosit pentru facturile încărcate.');
+            setTimeout(() => {
+                const parsed = parseRomanianInvoiceLocal(sampleText);
+                renderDashboard(parsed, 'Exemplu analizat cu parserul local', sampleText);
+            }, 350);
+        }
+
+        // ==========================================
+        // 4. PROCESARE OCR LOCAL, PDF & PARSER SUME RO
+        // ==========================================
+        async function startAnalysis() {
+            hideNotification();
+
+            if (currentTab === 'text') {
+                const rawText = document.getElementById('bill-textarea').value.trim();
+                if (!rawText) {
+                    showNotification('Text lipsă', 'Te rugăm să lipești textul facturii sau să alegi un exemplu de mai sus.', 'error');
+                    return;
+                }
+                lastExtractedRawText = rawText;
+                startLoadingAnimation('Analizăm textul facturii...', 'Identificăm furnizorul, sumele și taxele.');
+
+                if (analysisMode === 'ai') {
+                    try {
+                        const aiResult = await tryGeminiAnalysis({ text: rawText });
+                        if (aiResult) {
+                            renderDashboard(aiResult, 'AI Multimodal (Gemini)', rawText);
+                            return;
+                        }
+                    } catch (_) {
+                        // Fallback silențios la parser local
+                    }
+                }
+
+                setTimeout(() => {
+                    const parsed = parseRomanianInvoiceLocal(rawText);
+                    renderDashboard(parsed, 'Reguli Locale RO (Fără AI)', rawText);
+                }, 300);
+                return;
+            }
+
+            // Tab Upload Fișier
+            if (!uploadedFile) {
+                showNotification(
+                    'Niciun fișier selectat',
+                    'Apasă pe zona „Alege Fișier (Poză / PDF)” pentru a selecta o factură de pe dispozitiv.',
+                    'error'
+                );
+                return;
+            }
+
+            const fileNameLower = (uploadedFile.name || '').toLowerCase();
+            const isPdf = uploadedFile.type === 'application/pdf' || fileNameLower.endsWith('.pdf');
+
+            startLoadingAnimation(
+                isPdf ? 'Citim documentul PDF...' : 'Procesăm imaginea cu OCR Local...',
+                isPdf ? 'Extragem textul și sumele din paginile PDF.' : 'Îmbunătățim contrastul imaginii și recunoaștem textul (Tesseract.js).'
+            );
+
+            try {
+                if (analysisMode === 'ai') {
+                    try {
+                        const base64Data = await fileToBase64(uploadedFile);
+                        const aiResult = await tryGeminiAnalysis({
+                            base64: base64Data,
+                            mimeType: uploadedFile.type || (isPdf ? 'application/pdf' : 'image/jpeg')
+                        });
+                        if (aiResult) {
+                            renderDashboard(aiResult, 'AI Multimodal (Gemini)', '');
+                            return;
+                        }
+                    } catch (_) {
+                        // Continuăm cu OCR / PDF local
+                    }
+                }
+
+                let extractedText = '';
+                if (isPdf) {
+                    extractedText = await extractTextFromPdfFile(uploadedFile);
+                } else {
+                    extractedText = await runLocalOcrOnImageFile(uploadedFile);
+                }
+
+                if (!extractedText || extractedText.trim().length < 10) {
+                    stopLoadingAnimation();
+                    document.getElementById('ocr-progress-box').classList.add('hidden');
+                    showNotification(
+                        'Nu s-a putut extrage suficient text',
+                        'Imaginea sau PDF-ul pare prea neclar ori protejat. Poți încerca o poză mai luminoasă, poți lipi textul manual sau poți testa modul demo.',
+                        'error',
+                        true
+                    );
+                    return;
+                }
+
+                lastExtractedRawText = extractedText;
+                const parsed = parseRomanianInvoiceLocal(extractedText);
+                renderDashboard(
+                    parsed,
+                    isPdf ? 'Extracție PDF + Reguli RO' : 'OCR Local (Tesseract.js + Reguli RO)',
+                    extractedText
+                );
+            } catch (err) {
+                stopLoadingAnimation();
+                document.getElementById('ocr-progress-box').classList.add('hidden');
+                showNotification(
+                    'Eroare la citirea fișierului',
+                    `Detalii: ${err.message || 'Eroare necunoscută'}. Poți folosi tab-ul „Lipește Textul Facturii” sau modul demo.`,
+                    'error',
+                    true
+                );
+            }
+        }
+
+        function fileToBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const result = reader.result || '';
+                    const base64 = String(result).split(',')[1] || '';
+                    resolve(base64);
+                };
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+        }
+
+        /**
+         * Preprocesare imagine pe <canvas> (redimensionare optimă + grayscale + contrast)
+         * apoi rulare Tesseract.js ('ron+eng') cu bară de progres
+         */
+        async function runLocalOcrOnImageFile(file) {
+            const progressBox = document.getElementById('ocr-progress-box');
+            const progressBar = document.getElementById('ocr-progress-bar');
+            const progressPct = document.getElementById('ocr-progress-percent');
+            const progressLabel = document.getElementById('ocr-progress-label');
+
+            progressBox.classList.remove('hidden');
+            progressBar.style.width = '5%';
+            progressPct.textContent = '5%';
+            progressLabel.innerHTML = '<i class="fa-solid fa-wand-magic text-emerald-600 mr-1"></i> Pregătire imagine (contrast & claritate)...';
+
+            const processedCanvas = await preprocessImageToCanvas(file);
+
+            if (!window.Tesseract) {
+                throw new Error('Biblioteca Tesseract.js nu s-a încărcat. Verifică conexiunea la internet.');
+            }
+
+            const worker = await Tesseract.createWorker('ron+eng', 1, {
+                logger: (m) => {
+                    if (m && typeof m.progress === 'number') {
+                        const pct = Math.min(99, Math.max(10, Math.round(m.progress * 100)));
+                        progressBar.style.width = `${pct}%`;
+                        progressPct.textContent = `${pct}%`;
+                        if (m.status === 'recognizing text') {
+                            progressLabel.innerHTML = '<i class="fa-solid fa-eye text-emerald-600 mr-1"></i> Citire text și sume de pe imagine...';
+                        }
+                    }
+                }
+            });
+
+            try {
+                const ret = await worker.recognize(processedCanvas);
+                progressBar.style.width = '100%';
+                progressPct.textContent = '100%';
+                return (ret && ret.data && ret.data.text) ? ret.data.text : '';
+            } finally {
+                await worker.terminate();
+            }
+        }
+
+        function preprocessImageToCanvas(file) {
+            return new Promise((resolve, reject) => {
+                const img = new Image();
+                const url = URL.createObjectURL(file);
+                img.onload = () => {
+                    try {
+                        const maxDim = 2200;
+                        let w = img.naturalWidth || img.width;
+                        let h = img.naturalHeight || img.height;
+                        if (w > maxDim || h > maxDim) {
+                            const scale = maxDim / Math.max(w, h);
+                            w = Math.round(w * scale);
+                            h = Math.round(h * scale);
+                        } else if (w < 1000 && h < 1000) {
+                            // Mărim ușor imaginile mici pentru acuratețe mai bună la cifre
+                            const scale = Math.min(2, 1400 / Math.max(w, h));
+                            w = Math.round(w * scale);
+                            h = Math.round(h * scale);
+                        }
+
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w;
+                        canvas.height = h;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0, w, h);
+
+                        // Grayscale + creștere moderată a contrastului pentru cifre și virgule
+                        const imageData = ctx.getImageData(0, 0, w, h);
+                        const data = imageData.data;
+                        const contrast = 1.28;
+                        const intercept = 128 * (1 - contrast);
+
+                        for (let i = 0; i < data.length; i += 4) {
+                            const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+                            let adj = gray * contrast + intercept;
+                            adj = adj < 0 ? 0 : (adj > 255 ? 255 : adj);
+                            data[i] = data[i + 1] = data[i + 2] = adj;
+                        }
+                        ctx.putImageData(imageData, 0, 0);
+                        URL.revokeObjectURL(url);
+                        resolve(canvas);
+                    } catch (e) {
+                        URL.revokeObjectURL(url);
+                        reject(e);
+                    }
+                };
+                img.onerror = (err) => {
+                    URL.revokeObjectURL(url);
+                    reject(err);
+                };
+                img.src = url;
+            });
+        }
+
+        /**
+         * Extragere text din PDF folosind PDF.js (cu fallback la OCR pe prima pagină dacă PDF-ul este scanat)
+         */
+        async function extractTextFromPdfFile(file) {
+            const arrayBuffer = await file.arrayBuffer();
+            if (window.pdfjsLib) {
+                try {
+                    const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                    let fullText = '';
+                    const maxPages = Math.min(pdf.numPages, 5);
+                    for (let p = 1; p <= maxPages; p++) {
+                        const page = await pdf.getPage(p);
+                        const content = await page.getTextContent();
+                        // Grupăm itemii pe coordonate Y apropiate pentru a păstra rândurile intacte
+                        const linesMap = new Map();
+                        for (const item of content.items) {
+                            const y = Math.round((item.transform ? item.transform[5] : 0) / 4) * 4;
+                            if (!linesMap.has(y)) linesMap.set(y, []);
+                            linesMap.get(y).push({ x: item.transform ? item.transform[4] : 0, str: item.str });
+                        }
+                        const sortedY = Array.from(linesMap.keys()).sort((a, b) => b - a);
+                        for (const y of sortedY) {
+                            const rowItems = linesMap.get(y).sort((a, b) => a.x - b.x);
+                            fullText += rowItems.map(i => i.str).join(' ') + '\n';
+                        }
+                    }
+
+                    if (fullText.trim().length > 35) {
+                        return fullText;
+                    }
+
+                    // Dacă PDF-ul este o imagine scanată (fără strat text), randăm pagina 1 pe canvas și rulăm OCR
+                    const page1 = await pdf.getPage(1);
+                    const viewport = page1.getViewport({ scale: 2.0 });
+                    const canvas = document.createElement('canvas');
+                    canvas.width = viewport.width;
+                    canvas.height = viewport.height;
+                    await page1.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+
+                    return await new Promise((resolve, reject) => {
+                        canvas.toBlob(async (blob) => {
+                            if (!blob) return reject(new Error('Nu s-a putut converti pagina PDF pentru OCR.'));
+                            try {
+                                const ocrTxt = await runLocalOcrOnImageFile(blob);
+                                resolve(ocrTxt);
+                            } catch (e) {
+                                reject(e);
+                            }
+                        }, 'image/png');
+                    });
+                } catch (e) {
+                    // Fallback simplu decodare text brut din PDF
+                    const rawDecoder = new TextDecoder('latin1').decode(arrayBuffer);
+                    const matches = rawDecoder.match(/\(([^()]{2,})\)/g) || [];
+                    return matches.map(m => m.slice(1, -1)).join(' ');
+                }
+            }
+            return '';
+        }
+
+        async function tryGeminiAnalysis(payload) {
+            const apiKey = "";
+            if (!apiKey) return null;
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+            const prompt = `Analizează această factură din România și returnează DOAR un JSON valid cu structura:
+{
+  "category": "Energie Electrică / Gaze Naturale / Internet & Telefonie / Apă / Altele",
+  "providerName": "Nume furnizor",
+  "billingPeriod": "Perioadă",
+  "totalAmount": "0,00 lei",
+  "dueDate": "DD.MM.YYYY",
+  "tldrSummary": "Explicație clară pe scurt în limba română",
+  "consumptionAnalysis": { "totalConsumption": "-", "effectiveUnitPrice": "-", "readingType": "-", "isEstimated": false, "readingExplanation": "-" },
+  "costBreakdownChart": { "actualServiceAmount": "0,00 lei", "actualServicePercentage": 50, "taxesAndFeesAmount": "0,00 lei", "taxesAndFeesPercentage": 50 },
+  "lineItems": [{ "originalName": "-", "plainExplanation": "-", "amount": "0,00 lei", "percentageOfTotal": 10, "tag": "Consum propriu / Rețea & Transport / Taxă Stat / TVA / Abonament / Penalitate / Restanță" }],
+  "tipsAndAlerts": [{ "type": "tip", "title": "-", "description": "-" }]
+}`;
+
+            const parts = [{ text: prompt }];
+            if (payload.text) {
+                parts.push({ text: payload.text });
+            } else if (payload.base64) {
+                parts.push({ inlineData: { mimeType: payload.mimeType, data: payload.base64 } });
+            }
+
+            const resp = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts }],
+                    generationConfig: { responseMimeType: "application/json" }
+                })
+            });
+
+            if (!resp.ok) throw new Error('API indisponibil');
+            const json = await resp.json();
+            const textOut = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+            return textOut ? JSON.parse(textOut) : null;
+        }
+
+        // ==========================================
+        // 5. PARSER LOCAL PENTRU FACTURI & SUME DIN ROMÂNIA
+        // ==========================================
+        function parseRomanianNumber(str) {
+            if (!str) return null;
+            let clean = String(str).replace(/\s+/g, '').replace(/lei|ron/gi, '');
+            // Format românesc: 1.234,56 -> 1234.56
+            if (clean.includes(',') && clean.includes('.')) {
+                if (clean.lastIndexOf(',') > clean.lastIndexOf('.')) {
+                    clean = clean.replace(/\./g, '').replace(',', '.');
+                } else {
+                    clean = clean.replace(/,/g, '');
+                }
+            } else if (clean.includes(',')) {
+                clean = clean.replace(',', '.');
+            }
+            const val = parseFloat(clean);
+            return Number.isFinite(val) ? val : null;
+        }
+
+        function formatLei(num) {
+            if (!Number.isFinite(num)) return '0,00 lei';
+            return num.toLocaleString('ro-RO', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+            }) + ' lei';
+        }
+
+        function extractAmountsFromLine(line) {
+            // Eliminăm date calendaristice (ex. 01.11.2026) și IBAN-uri / CUI-uri pentru a nu confunda cifrele cu bani
+            const sanitized = line
+                .replace(/\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g, ' ')
+                .replace(/\bRO\d{2}[A-Z]{4}[A-Z0-9]{10,}\b/gi, ' ')
+                .replace(/\b(?:CUI|CIF|Nr\.?|Cod|Tel|IBAN)\s*[:.]?\s*[A-Z0-9-]{4,}\b/gi, ' ');
+
+            const regex = /(-?\d{1,3}(?:[.\s]\d{3})*,\d{2}|-?\d+,\d{2}|-?\d+\.\d{2})(?:\s*(?:lei|ron))?/gi;
+            const results = [];
+            let m;
+            while ((m = regex.exec(sanitized)) !== null) {
+                const val = parseRomanianNumber(m[1]);
+                if (val !== null && Math.abs(val) < 1000000) {
+                    results.push(val);
+                }
+            }
+            return results;
+        }
+
+        function classifyAndExplainLine(lineText) {
+            const lower = lineText.toLowerCase();
+
+            if (/tva\b|taxa pe valoarea adaugata/.test(lower)) {
+                return {
+                    tag: 'Taxă Stat / TVA',
+                    explanation: 'Taxa pe Valoarea Adăugată colectată de statul român aplicată peste produsele și serviciile facturate.'
+                };
+            }
+            if (/distributie|distribuție|joasa tensiune|medie tensiune|retea|rețea/.test(lower)) {
+                return {
+                    tag: 'Rețea & Transport',
+                    explanation: 'Tarif plătit operatorului care întreține cablurile, conductele și contoarele din zona ta până la locuință.'
+                };
+            }
+            if (/transport|tg\b|tl\b|servicii de sistem|transelectrica|transgaz/.test(lower)) {
+                return {
+                    tag: 'Rețea & Transport',
+                    explanation: 'Costul transportului energiei sau gazelor prin rețeaua națională de la producător până în județul tău.'
+                };
+            }
+            if (/certificate verzi/.test(lower)) {
+                return {
+                    tag: 'Taxă Stat / TVA',
+                    explanation: 'Contribuție obligatorie prin lege pentru susținerea producătorilor de energie verde (eoliană, solară).'
+                };
+            }
+            if (/cogenerare|acciza|acciză|taxa radio|taxa tv/.test(lower)) {
+                return {
+                    tag: 'Taxă Stat / TVA',
+                    explanation: 'Taxă sau contribuție reglementată de stat inclusă obligatoriu în structura facturii.'
+                };
+            }
+            if (/penalit|intarziere|întârziere|restant|restanță|sold anterior/.test(lower)) {
+                return {
+                    tag: 'Penalitate / Restanță',
+                    explanation: 'Sumă provenită dintr-o factură anterioară neachitată la timp sau dobândă de întârziere.'
+                };
+            }
+            if (/abonament|internet|fiberlink|tv digital|telefonie|mobil|chiria|echipament|comfort|pachet/.test(lower)) {
+                return {
+                    tag: 'Abonament',
+                    explanation: 'Cost fix lunar pentru serviciul sau echipamentul contractat conform abonamentului tău.'
+                };
+            }
+            return {
+                tag: 'Consum propriu',
+                explanation: 'Costul efectiv al energiei, gazelor, apei sau serviciului consumat de tine în perioada facturată.'
+            };
+        }
+
+        function parseRomanianInvoiceLocal(rawText) {
+            const sourceText = String(rawText || '');
+            const lines = sourceText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+            const fullLower = sourceText.toLocaleLowerCase('ro-RO');
+
+            // Detectăm întâi gazele: facturile de gaze conțin frecvent kWh după conversia mc -> kWh.
+            let category = 'Utilități / Servicii';
+            if (/gaze naturale|consum măsurat|putere calorifică|pcs\s*[:=]|engie|distrigaz|transgaz/i.test(sourceText)) {
+                category = 'Gaze Naturale';
+            } else if (/internet|fiberlink|telefonie|mobil|digi|orange|vodafone|telekom/i.test(fullLower)) {
+                category = 'Internet & Telefonie';
+            } else if (/apă\s*&?\s*canalizare|apa canal|canalizare|metri cubi apă|compania de apă/i.test(fullLower)) {
+                category = 'Apă & Canalizare';
+            } else if (/energie electrică|energie electrica|hidroelectrica|electricitate|energie activă|energie activa|\bkwh\b|\bppc\b|electrica furnizare|cez|premier energy/i.test(fullLower)) {
+                category = 'Energie Electrică';
+            }
+
+            let providerName = 'Furnizor Detectat din Factură';
+            const knownProviders = [
+                { pattern: /hidroelectrica/i, name: 'Hidroelectrica S.A.' },
+                { pattern: /ppc\s*energie|enel/i, name: 'PPC Energie (fost Enel)' },
+                { pattern: /electrica\s*furnizare/i, name: 'Electrica Furnizare S.A.' },
+                { pattern: /e\.?\s*on/i, name: 'E.ON Energie România' },
+                { pattern: /engie/i, name: 'Engie România S.A.' },
+                { pattern: /digi|rcs\s*&\s*rds/i, name: 'Digi România S.A.' },
+                { pattern: /orange/i, name: 'Orange România' },
+                { pattern: /vodafone/i, name: 'Vodafone România' },
+                { pattern: /telekom/i, name: 'Telekom Romania' },
+                { pattern: /premier\s*energy/i, name: 'Premier Energy' }
+            ];
+            for (const provider of knownProviders) {
+                if (provider.pattern.test(sourceText)) { providerName = provider.name; break; }
+            }
+            if (providerName === 'Furnizor Detectat din Factură') {
+                const providerLine = lines.find(line => /furnizor|emitent|s\.a\.|s\.r\.l\./i.test(line));
+                if (providerLine) providerName = providerLine.replace(/furnizor\s*[:|-]?\s*/i, '').slice(0, 48);
+            }
+
+            const periodMatch = sourceText.match(/(\d{2}[./-]\d{2}[./-]\d{4})\s*(?:-|–|până la|la)\s*(\d{2}[./-]\d{2}[./-]\d{4})/i);
+            const billingPeriod = periodMatch ? `${periodMatch[1]} - ${periodMatch[2]}` : 'Perioada curentă de facturare';
+            const dueMatch = sourceText.match(/(?:scadent[ăa]?|scadenței|termen de plat[ăa]|data scadent[ăa])\s*[:|-]?\s*(\d{2}[./-]\d{2}[./-]\d{4})/i);
+            const dueDate = dueMatch ? dueMatch[1] : 'Verifică pe document';
+
+            // Valoarea totală se ia numai dintr-un rând explicit de total, nu dintr-un subtotal.
+            let totalValue = null;
+            for (const line of lines) {
+                if (/\btotal\b.*(?:de\s*plată|de\s*achitat|general|factură)|\bde\s*plată\s*[:=]/i.test(line)) {
+                    const amount = extractTrailingInvoiceAmount(line);
+                    if (amount !== null) totalValue = amount;
+                }
+            }
+
+            const extractedItems = [];
+            const excludedFinancialRows = /^(?:baza\s+de\s+impozitare|total\s+bază\s+impozabilă|total\s+baza\s+impozabila|valoare\s+fără\s+tva|valoare\s+fara\s+tva|subtotal|sold\s+anterior\s+neachitat\s*:\s*0)/i;
+            const technicalRows = /index\s+(?:vechi|nou)|consum\s+(?:total\s+)?facturat|consum\s+măsurat|consum\s+masurat|putere\s+calorifică|putere\s+calorifica|\bpcs\b|energie\s+consumată\s+convertită|energie\s+consumata\s+convertita/i;
+
+            for (const line of lines) {
+                if (excludedFinancialRows.test(line) || technicalRows.test(line)) continue;
+                if (/^\s*total\b/i.test(line)) continue;
+                const itemAmount = extractTrailingInvoiceAmount(line);
+                if (itemAmount === null) continue;
+                if (Math.abs(itemAmount) > 10000000) continue;
+
+                const cleanName = line
+                    .replace(/\s*[:=]?\s*-?\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})\s*(?:lei|ron)?\s*$/i, '')
+                    .replace(/^\d+[.)]\s*/, '')
+                    .trim();
+                if (cleanName.length < 3) continue;
+                if (/^(?:total|bază|baza|valoare fără tva|valoare fara tva)/i.test(cleanName)) continue;
+
+                const info = classifyAndExplainLine(cleanName);
+                extractedItems.push({
+                    originalName: cleanName.slice(0, 120),
+                    plainExplanation: info.explanation,
+                    numericAmount: itemAmount,
+                    amount: formatLei(itemAmount),
+                    percentageOfTotal: 0,
+                    tag: info.tag
+                });
+            }
+
+            const sumOfLines = roundMoney(extractedItems.reduce((sum, item) => sum + item.numericAmount, 0));
+            // Păstrăm valorile explicite inclusiv pentru stornări/regularizări negative.
+            // Estimăm din linii numai când totalul lipsește complet.
+            if (totalValue === null) totalValue = sumOfLines;
+
+            let actualServiceSum = 0;
+            let taxesAndFeesSum = 0;
+            extractedItems.forEach(item => {
+                if (item.tag === 'Consum propriu' || item.tag === 'Abonament') actualServiceSum += item.numericAmount;
+                else taxesAndFeesSum += item.numericAmount;
+            });
+            actualServiceSum = roundMoney(actualServiceSum);
+            taxesAndFeesSum = roundMoney(taxesAndFeesSum);
+            const classifiedSum = roundMoney(actualServiceSum + taxesAndFeesSum);
+            const actualPct = totalValue > 0 ? Math.round((actualServiceSum / totalValue) * 100) : 0;
+            const taxesPct = totalValue > 0 ? Math.round((taxesAndFeesSum / totalValue) * 100) : 0;
+            extractedItems.forEach(item => {
+                item.percentageOfTotal = totalValue > 0 ? Math.round((item.numericAmount / totalValue) * 10000) / 100 : 0;
+            });
+
+            // Consum: folosim etichetele explicite, nu prima apariție a unității (care poate fi indexul contorului).
+            const findLabeledQuantity = (patterns, unitPattern) => {
+                for (const line of lines) {
+                    if (!patterns.test(line)) continue;
+                    const match = line.match(new RegExp(`([0-9][0-9.,\\s]*)\\s*${unitPattern}`, 'i'));
+                    if (match) {
+                        const value = parseRomanianNumber(match[1].trim());
+                        if (value !== null && value > 0) return { raw: match[1].trim(), value };
+                    }
+                }
+                return null;
+            };
+            let kwhQuantity = findLabeledQuantity(/consum\s+(?:total\s+)?facturat|energie\s+consumată\s+convertită|energie\s+consumata\s+convertita|consum\s+de\s+energie/i, 'kwh\\b');
+            let mcQuantity = findLabeledQuantity(/consum\s+măsurat|consum\s+masurat|consum\s+total\s+în\s+mc|consum\s+total\s+in\s+mc/i, 'mc\\b');
+            if (!kwhQuantity && category === 'Energie Electrică') {
+                const line = lines.find(value => /kwh/i.test(value) && !technicalRows.test(value) && !/index/i.test(value));
+                const match = line && line.match(/([0-9][0-9.,\s]*)\s*kwh/i);
+                if (match) { const value = parseRomanianNumber(match[1].trim()); if (value > 0) kwhQuantity = { raw: match[1].trim(), value }; }
+            }
+            if (!mcQuantity && category === 'Gaze Naturale') {
+                const line = lines.find(value => /mc\b/i.test(value) && /consum/i.test(value) && !/pcs/i.test(value));
+                const match = line && line.match(/([0-9][0-9.,\s]*)\s*mc\b/i);
+                if (match) { const value = parseRomanianNumber(match[1].trim()); if (value > 0) mcQuantity = { raw: match[1].trim(), value }; }
+            }
+
+            let totalConsumption = 'Conform abonament / factură';
+            let effectiveUnitPrice = totalValue > 0 ? formatLei(totalValue) : '-';
+            if (category === 'Gaze Naturale' && (mcQuantity || kwhQuantity)) {
+                totalConsumption = `${mcQuantity ? `${mcQuantity.raw} mc` : ''}${mcQuantity && kwhQuantity ? ` (${kwhQuantity.raw} kWh)` : (!mcQuantity && kwhQuantity ? `${kwhQuantity.raw} kWh` : '')}`;
+                const quantity = kwhQuantity || mcQuantity;
+                const unit = kwhQuantity ? 'kWh' : 'mc';
+                if (quantity && totalValue > 0) effectiveUnitPrice = `${(totalValue / quantity.value).toFixed(2).replace('.', ',')} lei / ${unit} (final)`;
+            } else if (kwhQuantity) {
+                totalConsumption = `${kwhQuantity.raw} kWh`;
+                if (totalValue > 0) effectiveUnitPrice = `${(totalValue / kwhQuantity.value).toFixed(2).replace('.', ',')} lei / kWh (final)`;
+            } else if (mcQuantity) {
+                totalConsumption = `${mcQuantity.raw} mc`;
+                if (totalValue > 0) effectiveUnitPrice = `${(totalValue / mcQuantity.value).toFixed(2).replace('.', ',')} lei / mc (final)`;
+            }
+
+            const isEstimated = /estimat|estimare/i.test(fullLower);
+            const isAutocitire = /autocitire/i.test(fullLower);
+            const readingType = isEstimated ? 'Estimare furnizor' : (isAutocitire ? 'Autocitire client' : 'Citire / Abonament');
+            const readingExplanation = isEstimated
+                ? 'Factura pare calculată pe baza unui consum estimat. Verifică indexul și perioada de autocitire pentru regularizare.'
+                : 'Valorile au fost extrase automat. Verifică totalul și liniile de cost înainte de a folosi raportul ca evidență financiară.';
+
+            const reconciliationDifference = roundMoney(totalValue - sumOfLines);
+            const hasLineItems = extractedItems.length > 0;
+            const reconciliationOk = hasLineItems && Math.abs(reconciliationDifference) <= 0.02;
+            const tips = [];
+            if (isEstimated) tips.push({ type: 'alert', title: 'Consum estimat detectat', description: 'Verifică indexul și transmite autocitirea în intervalul indicat de furnizor.' });
+            if (!hasLineItems) tips.push({ type: 'alert', title: 'Detaliile financiare nu au fost identificate', description: 'A fost detectat totalul, dar nu și suficiente linii de cost pentru o defalcare sigură. Verifică textul OCR.' });
+            else if (!reconciliationOk) tips.push({ type: 'alert', title: 'Totalul nu se reconciliază cu liniile extrase', description: `Diferență între totalul facturii și suma liniilor detectate: ${formatLei(Math.abs(reconciliationDifference))}. Verifică rândurile OCR; defalcarea poate fi incompletă.` });
+            else tips.push({ type: 'tip', title: 'Total verificat prin însumarea liniilor', description: 'Suma liniilor extrase corespunde totalului facturii, cu o toleranță de 0,02 lei.' });
+            tips.push({ type: 'tip', title: 'Salvează raportul pentru evidență', description: 'Poți exporta raportul după ce verifici valorile extrase din document.' });
+
+            return {
+                category,
+                providerName,
+                billingPeriod,
+                totalAmount: formatLei(totalValue),
+                dueDate,
+                tldrSummary: `Factura emisă de ${providerName} are un total de plată de ${formatLei(totalValue)} (scadență: ${dueDate}). Au fost identificate ${extractedItems.length} linii de cost: ${formatLei(actualServiceSum)} (${actualPct}%) serviciu/consum și ${formatLei(taxesAndFeesSum)} (${taxesPct}%) taxe și alte costuri.${hasLineItems && !reconciliationOk ? ` Atenție: diferență de reconciliere ${formatLei(Math.abs(reconciliationDifference))}.` : ''}`,
+                consumptionAnalysis: { totalConsumption, effectiveUnitPrice, readingType, isEstimated, readingExplanation },
+                costBreakdownChart: {
+                    actualServiceAmount: formatLei(actualServiceSum),
+                    actualServicePercentage: actualPct,
+                    taxesAndFeesAmount: formatLei(taxesAndFeesSum),
+                    taxesAndFeesPercentage: taxesPct
+                },
+                lineItems: extractedItems,
+                validation: {
+                    sumOfLines: formatLei(sumOfLines),
+                    reconciliationDifference: formatLei(reconciliationDifference),
+                    reconciliationOk,
+                    hasLineItems
+                },
+                tipsAndAlerts: tips
+            };
+        }
+
+        function roundMoney(value) {
+            return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+        }
+
+        function extractTrailingInvoiceAmount(line) {
+            // Acceptăm o sumă finală clară, preferabil însoțită de lei/RON; evităm indexuri și cantități tehnice.
+            const match = String(line).match(/(-?\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})|-?\d+(?:,\d{2}|\.\d{2}))\s*(?:lei|ron)\s*$/i)
+                || String(line).match(/[:=]\s*(-?\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})|-?\d+(?:,\d{2}|\.\d{2}))\s*$/i);
+            return match ? parseRomanianNumber(match[1]) : null;
+        }
+
+        function toggleOcrTextPanel() {
+            const panel = document.getElementById('ocr-extracted-panel');
+            panel.classList.toggle('hidden');
+        }
+
+        function reanalyzeEditedText() {
+            const editedText = document.getElementById('extracted-text-editor').value.trim();
+            if (!editedText) {
+                showNotification('Text gol', 'Introdu sau păstrează textul facturii înainte de re-analizare.', 'error');
+                return;
+            }
+            lastExtractedRawText = editedText;
+            const parsed = parseRomanianInvoiceLocal(editedText);
+            renderDashboard(parsed, 'Recalculat din textul editat', editedText);
+            showToast('Sumele și explicațiile au fost recalculate!');
+        }
+
+        // ==========================================
+        // 6. RANDARE DASHBOARD & UI HELPERS
+        // ==========================================
+        function startLoadingAnimation(title, subtitle) {
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.remove('hidden');
+
+            document.getElementById('loading-title').textContent = title;
+            document.getElementById('loading-subtitle').textContent = subtitle;
+
+            let step = 1;
+            if (loadingInterval) clearInterval(loadingInterval);
+            loadingInterval = setInterval(() => {
+                step = (step % 3) + 1;
+                [1, 2, 3].forEach(i => {
+                    const dot = document.getElementById(`step-dot-${i}`);
+                    if (dot) {
+                        dot.className = i === step
+                            ? 'w-3 h-3 rounded-full bg-emerald-600 transition-all'
+                            : 'w-2.5 h-2.5 rounded-full bg-slate-200 transition-all';
+                    }
+                });
+            }, 600);
+        }
+
+        function stopLoadingAnimation() {
+            if (loadingInterval) {
+                clearInterval(loadingInterval);
+                loadingInterval = null;
+            }
+        }
+
+        function renderDashboard(data, modeLabel = "Analiză completă", rawExtractedText = "") {
+            currentAnalysisData = data;
+            currentAnalysisModeLabel = modeLabel;
+            stopLoadingAnimation();
+            document.getElementById('ocr-progress-box').classList.add('hidden');
+
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('results-section').classList.remove('hidden');
+
+            // Panou text OCR editabil
+            const toggleOcrBtn = document.getElementById('toggle-ocr-text-btn');
+            const ocrPanel = document.getElementById('ocr-extracted-panel');
+            const editor = document.getElementById('extracted-text-editor');
+            if (rawExtractedText && rawExtractedText.trim().length > 0) {
+                toggleOcrBtn.classList.remove('hidden');
+                editor.value = rawExtractedText;
+            } else {
+                toggleOcrBtn.classList.add('hidden');
+                ocrPanel.classList.add('hidden');
+            }
+
+            // Header & TL;DR
+            document.getElementById('res-category').textContent = data.category || 'Factură';
+            document.getElementById('res-source-mode').innerHTML = `<i class="fa-solid fa-check-circle"></i> ${escapeHtml(modeLabel)}`;
+            document.getElementById('res-provider').textContent = data.providerName || 'Furnizor';
+            document.getElementById('res-period').innerHTML = `<i class="fa-regular fa-calendar text-emerald-400"></i> <span>Perioada: ${escapeHtml(data.billingPeriod || '-')}</span>`;
+            document.getElementById('res-total').textContent = data.totalAmount || '0,00 lei';
+            document.getElementById('res-due-date').textContent = `Scadent la: ${data.dueDate || '-'}`;
+            document.getElementById('res-tldr-explanation').textContent = data.tldrSummary || '';
+
+            // Carduri comparative sume
+            const chart = data.costBreakdownChart || {};
+            const items = Array.isArray(data.lineItems) ? data.lineItems : [];
+            const linesNumericSum = items.reduce((acc, it) => {
+                const n = typeof it.numericAmount === 'number' ? it.numericAmount : (parseRomanianNumber(it.amount) || 0);
+                return acc + n;
+            }, 0);
+
+            document.getElementById('hero-service-amount').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('hero-service-pct').textContent = `${chart.actualServicePercentage || 0}% din total`;
+            document.getElementById('hero-taxes-amount').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('hero-taxes-pct').textContent = `${chart.taxesAndFeesPercentage || 0}% din total`;
+            document.getElementById('hero-lines-sum').textContent = formatLei(linesNumericSum);
+            document.getElementById('hero-lines-status').textContent = `${items.length} ${items.length === 1 ? 'linie identificată' : 'linii identificate'}`;
+
+            // Bară vizuală Consum Real vs Taxe
+            const actualPct = Math.min(100, Math.max(0, Number(chart.actualServicePercentage) || 0));
+            const taxesPct = Math.min(100, Math.max(0, Number(chart.taxesAndFeesPercentage) || 0));
+
+            const barActual = document.getElementById('bar-actual-cost');
+            const barTaxes = document.getElementById('bar-taxes-fees');
+            barActual.style.width = `${actualPct}%`;
+            barActual.textContent = actualPct >= 12 ? `${actualPct}%` : '';
+            barTaxes.style.width = `${taxesPct}%`;
+            barTaxes.textContent = taxesPct >= 12 ? `${taxesPct}%` : '';
+
+            document.getElementById('chart-service-val').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('chart-service-pct').textContent = `${actualPct}%`;
+            document.getElementById('chart-taxes-val').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('chart-taxes-pct').textContent = `${taxesPct}%`;
+
+            // Analiză consum & citire
+            const cons = data.consumptionAnalysis || {};
+            document.getElementById('res-consumption-total').textContent = cons.totalConsumption || '-';
+            document.getElementById('res-unit-price').textContent = cons.effectiveUnitPrice || '-';
+            document.getElementById('reading-explanation-box').textContent = cons.readingExplanation || '';
+
+            const readingBadge = document.getElementById('reading-badge');
+            if (cons.isEstimated) {
+                readingBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800';
+                readingBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(cons.readingType || 'Estimare')}`;
+            } else {
+                readingBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800';
+                readingBadge.innerHTML = `<i class="fa-solid fa-check"></i> ${escapeHtml(cons.readingType || 'Confirmat')}`;
+            }
+
+            // Defalcare linie cu linie
+            const lineContainer = document.getElementById('res-line-items');
+            lineContainer.innerHTML = items.length ? items.map((item, idx) => {
+                const tagColors = getTagBadgeStyle(item.tag);
+                const pctStr = typeof item.percentageOfTotal === 'number' ? `${item.percentageOfTotal.toFixed(1)}%` : '';
+                return `
+                    <div class="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/40 hover:border-slate-300 transition-all">
+                        <button type="button" onclick="toggleLineItem(${idx})" class="w-full p-4 sm:px-5 flex items-center justify-between gap-4 text-left">
+                            <div class="min-w-0 flex-1">
+                                <div class="flex flex-wrap items-center gap-2 mb-1">
+                                    <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-bold ${tagColors}">${escapeHtml(item.tag || 'Element')}</span>
+                                    ${pctStr ? `<span class="text-[11px] font-semibold text-slate-400">${pctStr} din factură</span>` : ''}
+                                </div>
+                                <p class="text-sm sm:text-base font-bold text-navy-900 leading-snug">${escapeHtml(item.originalName || '')}</p>
+                            </div>
+                            <div class="flex items-center gap-3 shrink-0">
+                                <span class="text-base sm:text-lg font-extrabold text-navy-900">${escapeHtml(item.amount || '0,00 lei')}</span>
+                                <i id="chevron-${idx}" class="fa-solid fa-chevron-down text-slate-400 text-xs chevron-rotate chevron-open"></i>
+                            </div>
+                        </button>
+                        <div id="line-body-${idx}" class="px-4 sm:px-5 pb-4 pt-1 border-t border-slate-200/70 bg-white text-xs sm:text-sm text-slate-600 leading-relaxed">
+                            <span class="font-bold text-emerald-700">Pe înțelesul tău:</span> ${escapeHtml(item.plainExplanation || '')}
+                        </div>
+                    </div>
+                `;
+            }).join('') : '<p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-4">Nu au fost identificate linii de cost sigure. Verifică textul OCR înainte de a interpreta defalcarea.</p>';
+            allExpanded = true;
+
+            // Sfaturi & atenționări
+            const tips = Array.isArray(data.tipsAndAlerts) ? data.tipsAndAlerts : [];
+            const tipsContainer = document.getElementById('res-tips-list');
+            tipsContainer.innerHTML = tips.map(t => {
+                const isAlert = t.type === 'alert';
+                return `
+                    <div class="p-4 rounded-2xl border ${isAlert ? 'bg-amber-50/80 border-amber-200' : 'bg-emerald-50/70 border-emerald-200'} flex items-start gap-3">
+                        <div class="w-9 h-9 rounded-xl ${isAlert ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'} flex items-center justify-center shrink-0 mt-0.5">
+                            <i class="fa-solid ${isAlert ? 'fa-triangle-exclamation' : 'fa-piggy-bank'}"></i>
+                        </div>
+                        <div>
+                            <h4 class="text-sm font-extrabold text-navy-900">${escapeHtml(t.title || '')}</h4>
+                            <p class="text-xs sm:text-sm text-slate-700 mt-1 leading-relaxed">${escapeHtml(t.description || '')}</p>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function getTagBadgeStyle(tag) {
+            const t = (tag || '').toLowerCase();
+            if (t.includes('consum')) return 'bg-emerald-100 text-emerald-800';
+            if (t.includes('abonament')) return 'bg-blue-100 text-blue-800';
+            if (t.includes('rețea') || t.includes('retea') || t.includes('transport')) return 'bg-indigo-100 text-indigo-800';
+            if (t.includes('penalit') || t.includes('restan')) return 'bg-rose-100 text-rose-800';
+            return 'bg-slate-200 text-slate-800';
+        }
+
+        function toggleLineItem(idx) {
+            const body = document.getElementById(`line-body-${idx}`);
+            const chev = document.getElementById(`chevron-${idx}`);
+            if (!body) return;
+            body.classList.toggle('hidden');
+            if (chev) chev.classList.toggle('chevron-open');
+        }
+
+        function toggleAllLineItems() {
+            allExpanded = !allExpanded;
+            const bodies = document.querySelectorAll('[id^="line-body-"]');
+            const chevs = document.querySelectorAll('[id^="chevron-"]');
+            bodies.forEach(b => b.classList.toggle('hidden', !allExpanded));
+            chevs.forEach(c => c.classList.toggle('chevron-open', allExpanded));
+        }
+
+        function resetApp() {
+            stopLoadingAnimation();
+            clearFile();
+            lastExtractedRawText = '';
+            currentAnalysisData = null;
+            currentAnalysisModeLabel = '';
+            const editor = document.getElementById('extracted-text-editor');
+            if (editor) editor.value = '';
+            hideNotification();
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('input-section').classList.remove('hidden');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function showNotification(title, message, type = 'error', showDemoAction = false) {
+            const banner = document.getElementById('notification-banner');
+            const icon = document.getElementById('notification-icon');
+            const titleEl = document.getElementById('notification-title');
+            const msgEl = document.getElementById('notification-message');
+            const actionsEl = document.getElementById('notification-actions');
+
+            titleEl.textContent = title;
+            msgEl.textContent = message;
+
+            if (type === 'error') {
+                banner.className = 'mb-6 rounded-2xl p-4 border bg-rose-50 border-rose-200 text-rose-900 flex items-start gap-3 fade-in';
+                icon.className = 'fa-solid fa-circle-exclamation mt-0.5 text-lg text-rose-600';
+            } else {
+                banner.className = 'mb-6 rounded-2xl p-4 border bg-amber-50 border-amber-200 text-amber-900 flex items-start gap-3 fade-in';
+                icon.className = 'fa-solid fa-circle-info mt-0.5 text-lg text-amber-600';
+            }
+
+            if (showDemoAction) {
+                actionsEl.classList.remove('hidden');
+            } else {
+                actionsEl.classList.add('hidden');
+            }
+
+            banner.classList.remove('hidden');
+        }
+
+        function hideNotification() {
+            const banner = document.getElementById('notification-banner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        function runFallbackDemoFromError() {
+            hideNotification();
+            loadSampleBill('electric');
+        }
+
+        function escapeHtml(unsafe) {
+            return String(unsafe)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        // ==========================================
+        // 7. FUNCȚIONALITĂȚI DE EXPORT (PDF, CSV/EXCEL, JSON, CLIPBOARD)
+        // ==========================================
+        function showToast(message, isError = false) {
+            const toast = document.getElementById('toast-notification');
+            const msgEl = document.getElementById('toast-message');
+            const iconEl = document.getElementById('toast-icon');
+
+            if (!toast || !msgEl || !iconEl) return;
+
+            msgEl.textContent = message;
+            iconEl.className = isError
+                ? 'fa-solid fa-circle-exclamation text-rose-400'
+                : 'fa-solid fa-circle-check text-emerald-400';
+
+            toast.classList.remove('hidden');
+            if (toastTimeout) clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 3500);
+        }
+
+        function getSanitizedExportFilename(extension) {
+            const provider = (currentAnalysisData?.providerName || 'factura')
+                .toLowerCase()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'factura';
+            const dateStr = new Date().toISOString().slice(0, 10);
+            return `interpretare-${provider}-${dateStr}.${extension}`;
+        }
+
+        function triggerFileDownload(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        function exportAsPdfPrint() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const cons = d.consumptionAnalysis || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+            const tips = Array.isArray(d.tipsAndAlerts) ? d.tipsAndAlerts : [];
+
+            const itemsRowsHtml = items.map(it => `
+                <tr>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">
+                        ${escapeHtml(it.originalName || '')}
+                        <div style="font-size:11px;font-weight:400;color:#475569;margin-top:3px;">${escapeHtml(it.plainExplanation || '')}</div>
+                    </td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155;white-space:nowrap;">${escapeHtml(it.tag || '-')}</td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:12px;color:#475569;">${typeof it.percentageOfTotal === 'number' ? it.percentageOfTotal.toFixed(1) + '%' : '-'}</td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;white-space:nowrap;">${escapeHtml(it.amount || '0,00 lei')}</td>
+                </tr>
+            `).join('');
+
+            const tipsHtml = tips.map(t => `
+                <li style="margin-bottom:8px;">
+                    <strong>${escapeHtml(t.title || '')}:</strong> ${escapeHtml(t.description || '')}
+                </li>
+            `).join('');
+
+            const printWindow = window.open('', '_blank', 'width=900,height=750');
+            if (!printWindow) {
+                allExpanded = false;
+                toggleAllLineItems();
+                window.print();
+                showToast('S-a deschis dialogul de printare / salvare PDF.');
+                return;
+            }
+
+            const htmlReport = `<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <title>Raport Interpretare Factură - ${escapeHtml(d.providerName || '')}</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 28px; line-height: 1.5; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 20px; }
+        .badge { display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+        .total-box { background: #0f172a; color: #ffffff; padding: 14px 20px; border-radius: 12px; text-align: right; }
+        .total-box .amount { font-size: 24px; font-weight: 800; color: #34d399; }
+        .summary-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 14px 16px; margin-bottom: 18px; }
+        .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+        .stat { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; }
+        .stat-label { font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: 700; }
+        .stat-val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; margin-bottom: 20px; }
+        th { background: #f1f5f9; text-align: left; padding: 9px 8px; font-size: 12px; text-transform: uppercase; color: #334155; border-bottom: 2px solid #cbd5e1; }
+        .footer { font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 10px; margin-top: 20px; }
+        @media print { body { margin: 12px; } }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <span class="badge">${escapeHtml(d.category || 'Factură')}</span>
+            <h1 style="margin:8px 0 4px 0;font-size:22px;">${escapeHtml(d.providerName || 'Furnizor')}</h1>
+            <div style="font-size:13px;color:#475569;">Perioada: <strong>${escapeHtml(d.billingPeriod || '-')}</strong> | Scadență: <strong>${escapeHtml(d.dueDate || '-')}</strong></div>
+        </div>
+        <div class="total-box">
+            <div style="font-size:11px;text-transform:uppercase;color:#cbd5e1;">Total de plată</div>
+            <div class="amount">${escapeHtml(d.totalAmount || '0,00 lei')}</div>
+        </div>
+    </div>
+
+    <div class="summary-box">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;color:#059669;margin-bottom:4px;">Explicație pe scurt (TL;DR)</div>
+        <div style="font-size:14px;">${escapeHtml(d.tldrSummary || '')}</div>
+    </div>
+
+    <div class="grid">
+        <div class="stat">
+            <div class="stat-label">Consum / Serviciu Real</div>
+            <div class="stat-val">${escapeHtml(chart.actualServiceAmount || '-')} (${chart.actualServicePercentage || 0}%)</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Taxe, TVA & Rețea</div>
+            <div class="stat-val">${escapeHtml(chart.taxesAndFeesAmount || '-')} (${chart.taxesAndFeesPercentage || 0}%)</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Consum & Tip Citire</div>
+            <div class="stat-val">${escapeHtml(cons.totalConsumption || '-')} • ${escapeHtml(cons.readingType || '-')}</div>
+        </div>
+    </div>
+
+    <h2 style="font-size:16px;margin-bottom:6px;">Defalcare Linie cu Linie</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>Element Factură & Explicație</th>
+                <th>Categorie</th>
+                <th style="text-align:right;">Pondere</th>
+                <th style="text-align:right;">Sumă</th>
+            </tr>
+        </thead>
+        <tbody>
+            ${itemsRowsHtml}
+        </tbody>
+    </table>
+
+    ${tips.length > 0 ? `<h2 style="font-size:16px;margin-bottom:6px;">Sfaturi & Atenționări</h2><ul style="font-size:13px;padding-left:18px;">${tipsHtml}</ul>` : ''}
+
+    <div class="footer">
+        Generat cu Interpretator Facturi • Mod analiză: ${escapeHtml(currentAnalysisModeLabel || 'Standard')} • Data exportului: ${new Date().toLocaleDateString('ro-RO')}
+    </div>
+    <script>
+        window.onload = function() {
+            setTimeout(function() { window.print(); }, 250);
+        };
+    <\/script>
+</body>
+</html>`;
+
+            printWindow.document.open();
+            printWindow.document.write(htmlReport);
+            printWindow.document.close();
+            showToast('Raportul PDF a fost pregătit pentru salvare / printare!');
+        }
+
+        function exportAsCsv() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const cons = d.consumptionAnalysis || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+
+            const escCsv = (val) => {
+                let str = String(val ?? '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""');
+                // Prevenim formula injection la deschiderea CSV-ului în Excel/LibreOffice.
+                if (/^[\s\u0000-\u001f]*[=+@\-]/.test(str)) str = "'" + str;
+                return `"${str}"`;
+            };
+
+            const rows = [
+                ['RAPORT INTERPRETARE FACTURĂ', ''],
+                ['Furnizor', d.providerName || ''],
+                ['Categorie', d.category || ''],
+                ['Perioadă facturată', d.billingPeriod || ''],
+                ['Data scadentă', d.dueDate || ''],
+                ['Total de plată', d.totalAmount || ''],
+                ['Consum facturat', cons.totalConsumption || ''],
+                ['Preț unitar efectiv', cons.effectiveUnitPrice || ''],
+                ['Tip citire', cons.readingType || ''],
+                ['Consum / Serviciu real', `${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`],
+                ['Taxe, TVA și rețea', `${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`],
+                ['Rezumat pe scurt', d.tldrSummary || ''],
+                [],
+                ['Element Factură', 'Categorie', 'Sumă', 'Pondere (%)', 'Explicație pe înțelesul tuturor']
+            ];
+
+            items.forEach(it => {
+                rows.push([
+                    it.originalName || '',
+                    it.tag || '',
+                    it.amount || '',
+                    typeof it.percentageOfTotal === 'number' ? it.percentageOfTotal.toFixed(1).replace('.', ',') + '%' : '',
+                    it.plainExplanation || ''
+                ]);
+            });
+
+            rows.push([]);
+            rows.push(['TOTAL DE PLATĂ', '', d.totalAmount || '', '100%', '']);
+
+            const csvContent = '\uFEFF' + rows.map(r => r.map(escCsv).join(';')).join('\r\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            triggerFileDownload(blob, getSanitizedExportFilename('csv'));
+            showToast('Fișierul Excel (.CSV) a fost descărcat!');
+        }
+
+        function exportAsJson() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const exportPayload = {
+                exportedAt: new Date().toISOString(),
+                analysisMode: currentAnalysisModeLabel,
+                invoiceAnalysis: currentAnalysisData,
+                extractedText: lastExtractedRawText || undefined
+            };
+
+            const jsonStr = JSON.stringify(exportPayload, null, 2);
+            const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+            triggerFileDownload(blob, getSanitizedExportFilename('json'));
+            showToast('Datele JSON au fost descărcate!');
+        }
+
+        function copySummaryToClipboard() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de copiat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+
+            const linesText = items
+                .map(it => `• ${it.originalName}: ${it.amount} (${it.tag})`)
+                .join('\n');
+
+            const summaryText = [
+                `📄 *REZUMAT FACTURĂ — ${d.providerName || 'Furnizor'}* (${d.category || 'Utilități'})`,
+                `💰 *Total de plată:* ${d.totalAmount || '-'}`,
+                `📅 *Scadență:* ${d.dueDate || '-'} | *Perioadă:* ${d.billingPeriod || '-'}`,
+                ``,
+                `💡 *Pe scurt:* ${d.tldrSummary || ''}`,
+                ``,
+                `📊 *Structură costuri:*`,
+                `- Consum / Serviciu real: ${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`,
+                `- Taxe, TVA & Rețea: ${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`,
+                ``,
+                `📋 *Defalcare pe linii:*`,
+                linesText
+            ].join('\n');
+
+            const tempTextarea = document.createElement('textarea');
+            tempTextarea.value = summaryText;
+            tempTextarea.style.position = 'fixed';
+            tempTextarea.style.left = '-9999px';
+            document.body.appendChild(tempTextarea);
+            tempTextarea.select();
+
+            try {
+                const ok = document.execCommand('copy');
+                if (ok) {
+                    showToast('Rezumatul a fost copiat! Îl poți lipi direct în WhatsApp sau Email.');
+                } else {
+                    throw new Error('execCommand failed');
+                }
+            } catch (_) {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(summaryText)
+                        .then(() => showToast('Rezumatul a fost copiat în clipboard!'))
+                        .catch(() => showToast('Nu s-a putut copia automat textul.', true));
+                } else {
+                    showToast('Nu s-a putut copia automat textul.', true);
+                }
+            } finally {
+                document.body.removeChild(tempTextarea);
+            }
+        }
+    </script>
+</body>
+</html>
