@@ -1678,7 +1678,7 @@ TOTAL DE PLATĂ: 118,40 lei`
             const warnings = [];
             for (const rawLine of (Array.isArray(lines) ? lines : [])) {
                 const line = String(rawLine || '').trim();
-                const normalizedLine = line.toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '');
+                const normalizedLine = line.toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
                 if (!line || isNonFinancialTechnicalRow(line) || !costLabel.test(normalizedLine)) continue;
                 if (!(/\b(?:lei|ron)\b/i.test(line) || /[:=]/.test(line))) continue;
                 if (extractTrailingInvoiceAmount(line) !== null) continue;
