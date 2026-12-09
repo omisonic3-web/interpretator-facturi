@@ -1308,10 +1308,31 @@ TOTAL DE PLATĂ: 118,40 lei`
                 if (providerLine) providerName = providerLine.replace(/furnizor\s*[:|-]?\s*/i, '').slice(0, 48);
             }
 
-            const periodMatch = sourceText.match(/(\d{2}[./-]\d{2}[./-]\d{4})\s*(?:-|–|până la|la)\s*(\d{2}[./-]\d{2}[./-]\d{4})/i);
-            const billingPeriod = periodMatch ? `${periodMatch[1]} - ${periodMatch[2]}` : 'Perioada curentă de facturare';
-            const dueMatch = sourceText.match(/(?:scadent[ăa]?|scadenței|termen de plat[ăa]|data scadent[ăa])\s*[:|-]?\s*(\d{2}[./-]\d{2}[./-]\d{4})/i);
-            const dueDate = dueMatch ? dueMatch[1] : 'Verifică pe document';
+            const parseInvoiceDateToken = token => {
+                if (!token) return null;
+                const value = String(token).trim();
+                let day, month, year;
+                let match = value.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+                if (match) [, day, month, year] = match;
+                else {
+                    match = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+                    if (!match) return null;
+                    [, year, month, day] = match;
+                }
+                const d = Number(day), m = Number(month), y = Number(year);
+                const date = new Date(Date.UTC(y, m - 1, d));
+                if (y < 2000 || y > 2100 || date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null;
+                return `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
+            };
+            const dateToken = String.raw`(?:\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{1,2}-\d{1,2})`;
+            const periodRegex = new RegExp(`(${dateToken})\\s*(?:-|–|până la|la)\\s*(${dateToken})`, 'i');
+            const periodMatch = sourceText.match(periodRegex);
+            const periodStart = periodMatch && parseInvoiceDateToken(periodMatch[1]);
+            const periodEnd = periodMatch && parseInvoiceDateToken(periodMatch[2]);
+            const billingPeriod = periodStart && periodEnd ? `${periodStart} - ${periodEnd}` : 'Perioada curentă de facturare';
+            const dueRegex = new RegExp(`(?:scadent[ăa]?|scadenței|termen de plat[ăa]|data scadent[ăa])\\s*[:|-]?\\s*(${dateToken})`, 'i');
+            const dueMatch = sourceText.match(dueRegex);
+            const dueDate = dueMatch && parseInvoiceDateToken(dueMatch[1]) ? parseInvoiceDateToken(dueMatch[1]) : 'Verifică pe document';
 
             // Valoarea totală se ia numai dintr-un rând explicit de total, nu dintr-un subtotal.
             let totalValue = null;
