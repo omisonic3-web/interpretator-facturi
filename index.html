@@ -1315,10 +1315,12 @@ TOTAL DE PLATĂ: 118,40 lei`
 
             // Valoarea totală se ia numai dintr-un rând explicit de total, nu dintr-un subtotal.
             let totalValue = null;
+            let totalSourceLine = '';
             for (const line of lines) {
-                if (/\btotal\b.*(?:de\s*plată|de\s*achitat|general|factură)|\bde\s*plată\s*[:=]/i.test(line)) {
-                    const amount = extractTrailingInvoiceAmount(line);
-                    if (amount !== null) totalValue = amount;
+                const amount = extractExplicitInvoiceTotal(line);
+                if (amount !== null) {
+                    totalValue = amount;
+                    totalSourceLine = line;
                 }
             }
 
@@ -1468,10 +1470,20 @@ TOTAL DE PLATĂ: 118,40 lei`
         }
 
         function extractTrailingInvoiceAmount(line) {
-            // Acceptăm o sumă finală clară, preferabil însoțită de lei/RON; evităm indexuri și cantități tehnice.
-            const match = String(line).match(/(-?\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})|-?\d+(?:,\d{2}|\.\d{2}))\s*(?:lei|ron)\s*$/i)
-                || String(line).match(/[:=]\s*(-?\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})|-?\d+(?:,\d{2}|\.\d{2}))\s*$/i);
+            // Acceptăm suma finală dintr-un rând financiar, cu sau fără moneda explicită.
+            // Nu extragem valori din rânduri tehnice fără etichetă financiară.
+            const valuePattern = /(-?\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})|-?\d+(?:,\d{2}|\.\d{2}))\s*(?:lei|ron)?\s*$/i;
+            const match = String(line).match(valuePattern);
             return match ? parseRomanianNumber(match[1]) : null;
+        }
+
+        function extractExplicitInvoiceTotal(line) {
+            const normalized = String(line || '').toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            const isTotalLabel = /\b(?:total(?:ul)?\s*(?:general|de plata|de achitat|factura|facturii|curent[a]?|final)?|suma\s+de\s+plata|valoare\s+totala\s+de\s+plata)\b/i.test(normalized);
+            if (!isTotalLabel || /total\s+(?:consum|kwh|mc|energie|cantitate)/i.test(normalized)) return null;
+            const amounts = extractAmountsFromLine(line);
+            if (amounts.length) return amounts[amounts.length - 1];
+            return extractTrailingInvoiceAmount(line);
         }
 
         function toggleOcrTextPanel() {
