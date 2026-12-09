@@ -1064,7 +1064,7 @@ TOTAL DE PLATĂ: 118,40 lei`
             if (!pixelCount) return imageData;
 
             const percentileValue = percentile => {
-                const target = Math.floor(pixelCount * percentile);
+                const target = Math.max(1, Math.ceil(pixelCount * percentile));
                 let cumulative = 0;
                 for (let value = 0; value < 256; value++) {
                     cumulative += histogram[value];
