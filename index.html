@@ -1661,17 +1661,2489 @@ TOTAL DE PLATĂ: 118,40 lei`
             const source = String(line || '').trim();
             if (!source || isNonFinancialTechnicalRow(source)) return null;
 
-            // Sumele cu monedă au prioritate: trebuie să fie la finalul rândului.
+            // Acceptăm ambele ordini întâlnite în tabele: „8,15 lei” și „lei 8,15”.
             const amountPattern = '-?[\\dOoIl|]{1,3}(?:[.\\s][\\dOoIl|]{3})*(?:,[\\dOoIl|]{2}|\\.[\\dOoIl|]{2})|-?[\\dOoIl|]+(?:,[\\dOoIl|]{2}|\\.[\\dOoIl|]{2})';
-            const currencyMatch = source.match(new RegExp('(?:^|[^A-Za-z0-9])(' + amountPattern + ')\\s*(?:lei|ron)\\s*$', 'i'));
-            if (currencyMatch) {
-                const token = normalizeOcrAmountToken(currencyMatch[1]);
-                return token ? parseRomanianNumber(token) : null;
+            const currencyAfter = source.match(new RegExp('(?:^|[^A-Za-z0-9])(' + amountPattern + ')\\s*(?:lei|ron)\\s*
+        function findAmbiguousFinancialRows(lines) {
+            const costLabel = /\b(?:energie|consum|furnizare|distributie|transport|servicii|tarif|abonament|taxa|tva|acciza|certificate verzi|cogenerare|penalitati|dobanda|regularizare|ajustare|contributie|chirie|echipament|internet|telefonie|gaze|electricitate|canalizare|apa)\b/i;
+            const warnings = [];
+            for (const rawLine of (Array.isArray(lines) ? lines : [])) {
+                const line = String(rawLine || '').trim();
+                const normalizedLine = line.toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                if (!line || isNonFinancialTechnicalRow(line) || !costLabel.test(normalizedLine)) continue;
+                if (!(/\b(?:lei|ron)\b/i.test(line) || /[:=]/.test(line))) continue;
+                if (extractTrailingInvoiceAmount(line) !== null) continue;
+                const numericLikeTokens = line.match(/-?[0-9OoIl|SBbZz][0-9OoIl|SBbZz.,\s]{0,15}/g) || [];
+                const hasAmbiguousCharacter = numericLikeTokens.some(token => /\d/.test(token) && /[SBbZz]/.test(token));
+                if (!hasAmbiguousCharacter) continue;
+                warnings.push(line.slice(0, 140));
+                if (warnings.length >= 5) break;
+            }
+            return warnings;
+        }
+
+        function getInvoiceTotalPriority(line) {
+            const normalized = String(line || '').toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            // Excludem baze, subtotaluri și totaluri parțiale pe componente.
+            if (/\b(?:subtotal|sub-total|baza\s+(?:de\s+)?impozabil[ăa]?|valoare\s+fara\s+tva|total\s+(?:tva|energie|consum|kwh|mc|cantitate|servicii|taxe))\b/i.test(normalized)) return 0;
+            if (/\b(?:suma\s+de\s+plata|valoare\s+totala\s+de\s+plata|total\s+de\s+(?:plata|achitat)|totalul\s+de\s+(?:plata|achitat))\b/i.test(normalized)) return 3;
+            if (/\btotal(?:ul)?\s+(?:factura|facturii|general|final)\b/i.test(normalized)) return 2;
+            if (/^\s*total(?:ul)?\s*[:=]/i.test(normalized)) return 1;
+            return 0;
+        }
+
+        function extractExplicitInvoiceTotal(line) {
+            if (!getInvoiceTotalPriority(line)) return null;
+            const amounts = extractAmountsFromLine(line);
+            if (amounts.length) return amounts[amounts.length - 1];
+            return extractTrailingInvoiceAmount(line);
+        }
+
+        function toggleOcrTextPanel() {
+            const panel = document.getElementById('ocr-extracted-panel');
+            panel.classList.toggle('hidden');
+        }
+
+        function reanalyzeEditedText() {
+            const editedText = document.getElementById('extracted-text-editor').value.trim();
+            if (!editedText) {
+                showNotification('Text gol', 'Introdu sau păstrează textul facturii înainte de re-analizare.', 'error');
+                return;
+            }
+            lastExtractedRawText = editedText;
+            const parsed = parseRomanianInvoiceLocal(editedText);
+            renderDashboard(parsed, 'Recalculat din textul editat', editedText);
+            showToast('Sumele și explicațiile au fost recalculate!');
+        }
+
+        // ==========================================
+        // 6. RANDARE DASHBOARD & UI HELPERS
+        // ==========================================
+        function startLoadingAnimation(title, subtitle) {
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.remove('hidden');
+
+            document.getElementById('loading-title').textContent = title;
+            document.getElementById('loading-subtitle').textContent = subtitle;
+
+            let step = 1;
+            if (loadingInterval) clearInterval(loadingInterval);
+            loadingInterval = setInterval(() => {
+                step = (step % 3) + 1;
+                [1, 2, 3].forEach(i => {
+                    const dot = document.getElementById(`step-dot-${i}`);
+                    if (dot) {
+                        dot.className = i === step
+                            ? 'w-3 h-3 rounded-full bg-emerald-600 transition-all'
+                            : 'w-2.5 h-2.5 rounded-full bg-slate-200 transition-all';
+                    }
+                });
+            }, 600);
+        }
+
+        function stopLoadingAnimation() {
+            if (loadingInterval) {
+                clearInterval(loadingInterval);
+                loadingInterval = null;
+            }
+        }
+
+        function renderDashboard(data, modeLabel = "Analiză completă", rawExtractedText = "") {
+            currentAnalysisData = data;
+            currentAnalysisModeLabel = modeLabel;
+            saveCurrentAnalysisToHistory(data, modeLabel);
+            stopLoadingAnimation();
+            document.getElementById('ocr-progress-box').classList.add('hidden');
+
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('results-section').classList.remove('hidden');
+
+            // Panou text OCR editabil
+            const toggleOcrBtn = document.getElementById('toggle-ocr-text-btn');
+            const ocrPanel = document.getElementById('ocr-extracted-panel');
+            const editor = document.getElementById('extracted-text-editor');
+            if (rawExtractedText && rawExtractedText.trim().length > 0) {
+                toggleOcrBtn.classList.remove('hidden');
+                editor.value = rawExtractedText;
+            } else {
+                toggleOcrBtn.classList.add('hidden');
+                ocrPanel.classList.add('hidden');
             }
 
-            // Unele facturi pun suma în ultima coloană fără să repete moneda.
-            // Acceptăm această formă numai dacă rândul conține o etichetă financiară clară.
-            const labelMatch = source.match(new RegExp('^(.{3,120}?)\\s*(?:[:=]\\s*|\\s+)(' + amountPattern + ')\\s*(?:lei|ron)?\\s*$', 'i'));
+            // Header & TL;DR
+            document.getElementById('res-category').textContent = data.category || 'Factură';
+            document.getElementById('res-source-mode').innerHTML = `<i class="fa-solid fa-check-circle"></i> ${escapeHtml(modeLabel)}`;
+            document.getElementById('res-provider').textContent = data.providerName || 'Furnizor';
+            document.getElementById('res-period').innerHTML = `<i class="fa-regular fa-calendar text-emerald-400"></i> <span>Perioada: ${escapeHtml(data.billingPeriod || '-')}</span>`;
+            document.getElementById('res-total').textContent = data.totalAmount || '0,00 lei';
+            const totalStatus = document.getElementById('res-total-status');
+            if (totalStatus) {
+                const totalDetected = data.validation ? data.validation.totalWasDetected !== false : true;
+                totalStatus.textContent = totalDetected ? 'Total identificat în document' : 'Total estimat din linii — verificare manuală necesară';
+                totalStatus.className = totalDetected
+                    ? 'text-[11px] text-emerald-300 block mb-1'
+                    : 'text-[11px] text-amber-300 font-bold block mb-1';
+            }
+            document.getElementById('res-due-date').textContent = `Scadent la: ${data.dueDate || '-'}`;
+            document.getElementById('res-tldr-explanation').textContent = data.tldrSummary || '';
+
+            // Carduri comparative sume
+            const chart = data.costBreakdownChart || {};
+            const items = Array.isArray(data.lineItems) ? data.lineItems : [];
+            const linesNumericSum = items.reduce((acc, it) => {
+                const n = typeof it.numericAmount === 'number' ? it.numericAmount : (parseRomanianNumber(it.amount) || 0);
+                return acc + n;
+            }, 0);
+
+            document.getElementById('hero-service-amount').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('hero-service-pct').textContent = `${chart.actualServicePercentage || 0}% din total`;
+            document.getElementById('hero-taxes-amount').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('hero-taxes-pct').textContent = `${chart.taxesAndFeesPercentage || 0}% din total`;
+            document.getElementById('hero-lines-sum').textContent = formatLei(linesNumericSum);
+            document.getElementById('hero-lines-status').textContent = `${items.length} ${items.length === 1 ? 'linie identificată' : 'linii identificate'}`;
+
+            // Bară vizuală Consum Real vs Taxe
+            const actualPct = Math.min(100, Math.max(0, Number(chart.actualServicePercentage) || 0));
+            const taxesPct = Math.min(100, Math.max(0, Number(chart.taxesAndFeesPercentage) || 0));
+
+            const barActual = document.getElementById('bar-actual-cost');
+            const barTaxes = document.getElementById('bar-taxes-fees');
+            barActual.style.width = `${actualPct}%`;
+            barActual.textContent = actualPct >= 12 ? `${actualPct}%` : '';
+            barTaxes.style.width = `${taxesPct}%`;
+            barTaxes.textContent = taxesPct >= 12 ? `${taxesPct}%` : '';
+
+            document.getElementById('chart-service-val').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('chart-service-pct').textContent = `${actualPct}%`;
+            document.getElementById('chart-taxes-val').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('chart-taxes-pct').textContent = `${taxesPct}%`;
+
+            // Analiză consum & citire
+            const cons = data.consumptionAnalysis || {};
+            document.getElementById('res-consumption-total').textContent = cons.totalConsumption || '-';
+            document.getElementById('res-unit-price').textContent = cons.effectiveUnitPrice || '-';
+            const tariffElement = document.getElementById('res-contractual-tariff');
+            if (tariffElement) tariffElement.textContent = cons.contractualUnitTariff?.display || 'Neidentificat pe factură';
+            document.getElementById('reading-explanation-box').textContent = cons.readingExplanation || '';
+
+            const readingBadge = document.getElementById('reading-badge');
+            if (cons.isEstimated) {
+                readingBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800';
+                readingBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(cons.readingType || 'Estimare')}`;
+            } else {
+                readingBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800';
+                readingBadge.innerHTML = `<i class="fa-solid fa-check"></i> ${escapeHtml(cons.readingType || 'Confirmat')}`;
+            }
+
+            // Defalcare linie cu linie
+            const lineContainer = document.getElementById('res-line-items');
+            lineContainer.innerHTML = items.length ? items.map((item, idx) => {
+                const tagColors = getTagBadgeStyle(item.tag);
+                const pctStr = typeof item.percentageOfTotal === 'number' ? `${item.percentageOfTotal.toFixed(1)}%` : '';
+                return `
+                    <div class="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/40 hover:border-slate-300 transition-all">
+                        <button type="button" onclick="toggleLineItem(${idx})" class="w-full p-4 sm:px-5 flex items-center justify-between gap-4 text-left">
+                            <div class="min-w-0 flex-1">
+                                <div class="flex flex-wrap items-center gap-2 mb-1">
+                                    <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-bold ${tagColors}">${escapeHtml(item.tag || 'Element')}</span>
+                                    ${pctStr ? `<span class="text-[11px] font-semibold text-slate-400">${pctStr} din factură</span>` : ''}
+                                </div>
+                                <p class="text-sm sm:text-base font-bold text-navy-900 leading-snug">${escapeHtml(item.originalName || '')}</p>
+                            </div>
+                            <div class="flex items-center gap-3 shrink-0">
+                                <span class="text-base sm:text-lg font-extrabold text-navy-900">${escapeHtml(item.amount || '0,00 lei')}</span>
+                                <i id="chevron-${idx}" class="fa-solid fa-chevron-down text-slate-400 text-xs chevron-rotate chevron-open"></i>
+                            </div>
+                        </button>
+                        <div id="line-body-${idx}" class="px-4 sm:px-5 pb-4 pt-1 border-t border-slate-200/70 bg-white text-xs sm:text-sm text-slate-600 leading-relaxed">
+                            <span class="font-bold text-emerald-700">Pe înțelesul tău:</span> ${escapeHtml(item.plainExplanation || '')}
+                        </div>
+                    </div>
+                `;
+            }).join('') : '<p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-4">Nu au fost identificate linii de cost sigure. Verifică textul OCR înainte de a interpreta defalcarea.</p>';
+            allExpanded = true;
+
+            // Sfaturi & atenționări
+            const tips = Array.isArray(data.tipsAndAlerts) ? data.tipsAndAlerts : [];
+            const tipsContainer = document.getElementById('res-tips-list');
+            tipsContainer.innerHTML = tips.map(t => {
+                const isAlert = t.type === 'alert';
+                return `
+                    <div class="p-4 rounded-2xl border ${isAlert ? 'bg-amber-50/80 border-amber-200' : 'bg-emerald-50/70 border-emerald-200'} flex items-start gap-3">
+                        <div class="w-9 h-9 rounded-xl ${isAlert ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'} flex items-center justify-center shrink-0 mt-0.5">
+                            <i class="fa-solid ${isAlert ? 'fa-triangle-exclamation' : 'fa-piggy-bank'}"></i>
+                        </div>
+                        <div>
+                            <h4 class="text-sm font-extrabold text-navy-900">${escapeHtml(t.title || '')}</h4>
+                            <p class="text-xs sm:text-sm text-slate-700 mt-1 leading-relaxed">${escapeHtml(t.description || '')}</p>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function getTagBadgeStyle(tag) {
+            const t = (tag || '').toLowerCase();
+            if (t.includes('consum')) return 'bg-emerald-100 text-emerald-800';
+            if (t.includes('abonament')) return 'bg-blue-100 text-blue-800';
+            if (t.includes('rețea') || t.includes('retea') || t.includes('transport')) return 'bg-indigo-100 text-indigo-800';
+            if (t.includes('penalit') || t.includes('restan')) return 'bg-rose-100 text-rose-800';
+            return 'bg-slate-200 text-slate-800';
+        }
+
+        function toggleLineItem(idx) {
+            const body = document.getElementById(`line-body-${idx}`);
+            const chev = document.getElementById(`chevron-${idx}`);
+            if (!body) return;
+            body.classList.toggle('hidden');
+            if (chev) chev.classList.toggle('chevron-open');
+        }
+
+        function toggleAllLineItems() {
+            allExpanded = !allExpanded;
+            const bodies = document.querySelectorAll('[id^="line-body-"]');
+            const chevs = document.querySelectorAll('[id^="chevron-"]');
+            bodies.forEach(b => b.classList.toggle('hidden', !allExpanded));
+            chevs.forEach(c => c.classList.toggle('chevron-open', allExpanded));
+        }
+
+        // ==========================================
+        // ISTORIC LOCAL PRIVAT (fără fișiere sau OCR brut)
+        // ==========================================
+        const HISTORY_STORAGE_KEY = 'interpretatorFacturi.history.v1';
+        const HISTORY_MAX_ITEMS = 40;
+        let activeHistoryId = null;
+
+        function readInvoiceHistory() {
+            try {
+                const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+                if (!raw) return [];
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed.filter(x => x && x.id && x.data) : [];
+            } catch (error) {
+                console.warn('Istoricul local nu poate fi citit:', error);
+                return [];
+            }
+        }
+
+        function writeInvoiceHistory(items) {
+            try {
+                localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, HISTORY_MAX_ITEMS)));
+                return true;
+            } catch (error) {
+                console.warn('Istoricul local nu a putut fi salvat:', error);
+                showToast('Spațiul local este indisponibil sau plin. Exportă raportul și eliberează spațiu.', true);
+                return false;
+            }
+        }
+
+        function saveCurrentAnalysisToHistory(data, modeLabel) {
+            if (!data || typeof data !== 'object') return;
+            const items = readInvoiceHistory();
+            const id = activeHistoryId || (window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'inv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+            const record = {
+                id,
+                savedAt: new Date().toISOString(),
+                providerName: data.providerName || 'Furnizor necunoscut',
+                category: data.category || 'Factură',
+                billingPeriod: data.billingPeriod || '',
+                dueDate: data.dueDate || '',
+                totalAmount: data.totalAmount || '',
+                totalWasDetected: data.validation ? data.validation.totalWasDetected : null,
+                modeLabel: modeLabel || 'Analiză locală',
+                data
+            };
+            const next = [record, ...items.filter(item => item.id !== id)].slice(0, HISTORY_MAX_ITEMS);
+            if (writeInvoiceHistory(next)) activeHistoryId = id;
+        }
+
+        function showHistory() {
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('history-section').classList.remove('hidden');
+            renderHistoryList();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function closeHistory() {
+            document.getElementById('history-section').classList.add('hidden');
+            if (currentAnalysisData) document.getElementById('results-section').classList.remove('hidden');
+            else document.getElementById('input-section').classList.remove('hidden');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function renderHistoryList() {
+            const container = document.getElementById('history-list');
+            if (!container) return;
+            const query = (document.getElementById('history-search')?.value || '').trim().toLocaleLowerCase('ro-RO');
+            const all = readInvoiceHistory();
+            renderHistoryComparison(all);
+            const filtered = all.filter(item => [item.providerName, item.category, item.billingPeriod, item.dueDate, item.totalAmount]
+                .some(value => String(value || '').toLocaleLowerCase('ro-RO').includes(query)));
+            if (!filtered.length) {
+                container.innerHTML = '<div class="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500">' +
+                    (all.length ? 'Nu există facturi care să corespundă căutării.' : 'Nu ai încă facturi salvate. Analizează o factură pentru a crea primul raport.') + '</div>';
+            } else {
+                container.innerHTML = filtered.map(item => {
+                    const safeId = escapeHtml(item.id);
+                    const status = item.totalWasDetected === false
+                        ? '<span class="text-amber-700 bg-amber-50 px-2 py-1 rounded-lg text-[11px] font-bold">Total estimat</span>'
+                        : '<span class="text-emerald-700 bg-emerald-50 px-2 py-1 rounded-lg text-[11px] font-bold">Raport salvat</span>';
+                    return `<article class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="min-w-0"><div class="flex flex-wrap items-center gap-2"><h3 class="font-extrabold text-navy-900">${escapeHtml(item.providerName)}</h3>${status}</div>
+                        <p class="text-xs text-slate-500 mt-1">${escapeHtml(item.category)} · Perioada: ${escapeHtml(item.billingPeriod || '-')} · Scadență: ${escapeHtml(item.dueDate || '-')}</p>
+                        <p class="text-xs text-slate-400 mt-1">Salvat: ${escapeHtml(new Date(item.savedAt).toLocaleString('ro-RO'))}</p></div>
+                        <div class="flex items-center gap-2 shrink-0"><strong class="text-lg text-navy-900">${escapeHtml(item.totalAmount || '-')}</strong>
+                        <button type="button" data-history-open="${safeId}" onclick="openHistoryItem(this.dataset.historyOpen)" class="px-3 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700">Deschide</button>
+                        <button type="button" data-history-delete="${safeId}" onclick="deleteHistoryItem(this.dataset.historyDelete)" aria-label="Șterge factura" class="px-3 py-2 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100"><i class="fa-solid fa-trash-can"></i></button></div>
+                    </article>`;
+                }).join('');
+            }
+            const note = document.getElementById('history-storage-note');
+            if (note) note.textContent = `${all.length} din maximum ${HISTORY_MAX_ITEMS} rapoarte păstrate pe acest dispozitiv. Istoricul nu se sincronizează între dispozitive.`;
+        }
+
+        function parseHistoryPeriodMonth(period) {
+            const match = String(period || '').match(/(\d{2})[./-](\d{2})[./-](\d{4})/);
+            if (!match) return null;
+            const month = Number(match[2]);
+            const year = Number(match[3]);
+            if (month < 1 || month > 12 || year < 2000 || year > 2100) return null;
+            return { key: `${year}-${String(month).padStart(2, '0')}`, label: new Date(year, month - 1, 1).toLocaleDateString('ro-RO', { month: 'long', year: 'numeric' }) };
+        }
+
+        function parseHistoryMoney(value) {
+            const match = String(value || '').match(/-?\d[\d\s.,]*/);
+            if (!match) return null;
+            const parsed = parseRomanianNumber(match[0].trim());
+            return Number.isFinite(parsed) ? parsed : null;
+        }
+
+        function parseHistoryConsumption(data) {
+            const text = data?.consumptionAnalysis?.totalConsumption || '';
+            const match = String(text).match(/([\d][\d\s.,]*)\s*(kWh|mc)\b/i);
+            if (!match) return null;
+            const value = parseRomanianNumber(match[1].trim());
+            if (!Number.isFinite(value) || value <= 0) return null;
+            return { value, unit: match[2].toLowerCase() };
+        }
+
+        function renderHistoryComparison(items) {
+            const container = document.getElementById('history-comparison');
+            if (!container) return;
+            const groups = new Map();
+            items.forEach(item => {
+                const period = parseHistoryPeriodMonth(item.billingPeriod);
+                const consumption = parseHistoryConsumption(item.data);
+                const amount = parseHistoryMoney(item.totalAmount);
+                if (!period || amount === null) return;
+                const category = String(item.category || '').trim();
+                const provider = String(item.providerName || '').trim();
+                if (!provider || !category || /necunoscut|detectat din factur/i.test(provider)) return;
+                const groupKey = `${provider.toLocaleLowerCase('ro-RO')}| ${category.toLocaleLowerCase('ro-RO')}`;
+                if (!groups.has(groupKey)) groups.set(groupKey, { provider, category, months: new Map() });
+                const group = groups.get(groupKey);
+                const existing = group.months.get(period.key);
+                if (!existing || new Date(item.savedAt) > new Date(existing.savedAt)) {
+                    group.months.set(period.key, { ...period, amount, consumption, savedAt: item.savedAt });
+                }
+            });
+
+            const comparable = [...groups.values()].filter(group => group.months.size >= 2);
+            if (!comparable.length) {
+                container.innerHTML = '<div><h3 class="font-extrabold text-navy-900"><i class="fa-solid fa-chart-line text-emerald-600 mr-2"></i>Comparație lunară</h3><p class="text-sm text-slate-500 mt-2">Comparațiile apar după ce ai cel puțin două facturi cu perioade recunoscute pentru același furnizor și aceeași categorie. Pentru consum, factura trebuie să conțină o valoare numerică în kWh sau mc.</p></div>';
+                return;
+            }
+
+            const money = value => value.toLocaleString('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' lei';
+            container.innerHTML = '<div><h3 class="font-extrabold text-navy-900"><i class="fa-solid fa-chart-line text-emerald-600 mr-2"></i>Comparație lunară</h3><p class="text-xs text-slate-500 mt-1">Se compară doar luni diferite pentru același furnizor și aceeași categorie. Valorile sunt preluate din rapoartele salvate.</p></div>' +
+                comparable.map(group => {
+                    const months = [...group.months.values()].sort((a, b) => a.key.localeCompare(b.key));
+                    const rows = months.map((month, index) => {
+                        const previous = index > 0 ? months[index - 1] : null;
+                        const delta = previous ? month.amount - previous.amount : null;
+                        const deltaText = delta === null ? '—' : `${delta > 0 ? '+' : ''}${money(delta)}`;
+                        const deltaClass = delta === null ? 'text-slate-400' : delta > 0 ? 'text-rose-600' : delta < 0 ? 'text-emerald-700' : 'text-slate-500';
+                        const consumptionText = month.consumption ? `${month.consumption.value.toLocaleString('ro-RO')} ${month.consumption.unit}` : '—';
+                        const previousConsumption = previous?.consumption && month.consumption && previous.consumption.unit === month.consumption.unit
+                            ? month.consumption.value - previous.consumption.value : null;
+                        const consumptionDelta = previousConsumption === null ? '—' : `${previousConsumption > 0 ? '+' : ''}${previousConsumption.toLocaleString('ro-RO')} ${month.consumption.unit}`;
+                        return `<tr class="border-t border-slate-100"><td class="py-2 pr-3 capitalize">${escapeHtml(month.label)}</td><td class="py-2 pr-3 text-right font-semibold">${money(month.amount)}</td><td class="py-2 pr-3 text-right ${deltaClass}">${deltaText}</td><td class="py-2 pr-3 text-right">${consumptionText}</td><td class="py-2 text-right text-slate-500">${consumptionDelta}</td></tr>`;
+                    }).join('');
+                    return `<div class="border border-slate-200 rounded-xl p-3"><div class="font-bold text-sm text-navy-900">${escapeHtml(group.provider)} <span class="font-normal text-slate-500">· ${escapeHtml(group.category)}</span></div><div class="overflow-x-auto mt-2"><table class="w-full text-xs min-w-[560px]"><thead><tr class="text-slate-500"><th class="text-left py-2 pr-3">Luna</th><th class="text-right py-2 pr-3">Total</th><th class="text-right py-2 pr-3">Diferență total</th><th class="text-right py-2 pr-3">Consum</th><th class="text-right py-2">Diferență consum</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+                }).join('');
+        }
+
+        function openHistoryItem(id) {
+            const item = readInvoiceHistory().find(entry => entry.id === id);
+            if (!item) { showToast('Raportul nu mai există în istoric.', true); renderHistoryList(); return; }
+            activeHistoryId = item.id;
+            document.getElementById('history-section').classList.add('hidden');
+            lastExtractedRawText = '';
+            renderDashboard(item.data, item.modeLabel || 'Raport din istoric', '');
+        }
+
+        function deleteHistoryItem(id) {
+            const items = readInvoiceHistory();
+            if (!items.some(item => item.id === id)) return;
+            if (!confirm('Ștergi definitiv acest raport din istoricul local?')) return;
+            writeInvoiceHistory(items.filter(item => item.id !== id));
+            if (activeHistoryId === id) activeHistoryId = null;
+            renderHistoryList();
+        }
+
+        function clearHistory() {
+            const items = readInvoiceHistory();
+            if (!items.length) { showToast('Istoricul este deja gol.'); return; }
+            if (!confirm('Ștergi toate rapoartele salvate în acest browser? Acțiunea nu poate fi anulată.')) return;
+            try {
+                localStorage.removeItem(HISTORY_STORAGE_KEY);
+                activeHistoryId = null;
+                renderHistoryList();
+                showToast('Istoricul local a fost șters.');
+            } catch (error) {
+                showToast('Nu s-a putut șterge istoricul local.', true);
+            }
+        }
+
+        function resetApp() {
+            stopLoadingAnimation();
+            activeHistoryId = null;
+            document.getElementById('history-section')?.classList.add('hidden');
+            clearFile();
+            lastExtractedRawText = '';
+            currentAnalysisData = null;
+            currentAnalysisModeLabel = '';
+            const editor = document.getElementById('extracted-text-editor');
+            if (editor) editor.value = '';
+            hideNotification();
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('input-section').classList.remove('hidden');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function showNotification(title, message, type = 'error', showDemoAction = false) {
+            const banner = document.getElementById('notification-banner');
+            const icon = document.getElementById('notification-icon');
+            const titleEl = document.getElementById('notification-title');
+            const msgEl = document.getElementById('notification-message');
+            const actionsEl = document.getElementById('notification-actions');
+
+            titleEl.textContent = title;
+            msgEl.textContent = message;
+
+            if (type === 'error') {
+                banner.className = 'mb-6 rounded-2xl p-4 border bg-rose-50 border-rose-200 text-rose-900 flex items-start gap-3 fade-in';
+                icon.className = 'fa-solid fa-circle-exclamation mt-0.5 text-lg text-rose-600';
+            } else {
+                banner.className = 'mb-6 rounded-2xl p-4 border bg-amber-50 border-amber-200 text-amber-900 flex items-start gap-3 fade-in';
+                icon.className = 'fa-solid fa-circle-info mt-0.5 text-lg text-amber-600';
+            }
+
+            if (showDemoAction) {
+                actionsEl.classList.remove('hidden');
+            } else {
+                actionsEl.classList.add('hidden');
+            }
+
+            banner.classList.remove('hidden');
+        }
+
+        function hideNotification() {
+            const banner = document.getElementById('notification-banner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        function runFallbackDemoFromError() {
+            hideNotification();
+            loadSampleBill('electric');
+        }
+
+        function escapeHtml(unsafe) {
+            return String(unsafe)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        // ==========================================
+        // 7. FUNCȚIONALITĂȚI DE EXPORT (PDF, CSV/EXCEL, JSON, CLIPBOARD)
+        // ==========================================
+        function showToast(message, isError = false) {
+            const toast = document.getElementById('toast-notification');
+            const msgEl = document.getElementById('toast-message');
+            const iconEl = document.getElementById('toast-icon');
+
+            if (!toast || !msgEl || !iconEl) return;
+
+            msgEl.textContent = message;
+            iconEl.className = isError
+                ? 'fa-solid fa-circle-exclamation text-rose-400'
+                : 'fa-solid fa-circle-check text-emerald-400';
+
+            toast.classList.remove('hidden');
+            if (toastTimeout) clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 3500);
+        }
+
+        function getSanitizedExportFilename(extension) {
+            const provider = (currentAnalysisData?.providerName || 'factura')
+                .toLowerCase()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'factura';
+            const dateStr = new Date().toISOString().slice(0, 10);
+            return `interpretare-${provider}-${dateStr}.${extension}`;
+        }
+
+        function triggerFileDownload(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        function exportAsPdfPrint() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const cons = d.consumptionAnalysis || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+            const tips = Array.isArray(d.tipsAndAlerts) ? d.tipsAndAlerts : [];
+
+            const itemsRowsHtml = items.map(it => `
+                <tr>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">
+                        ${escapeHtml(it.originalName || '')}
+                        <div style="font-size:11px;font-weight:400;color:#475569;margin-top:3px;">${escapeHtml(it.plainExplanation || '')}</div>
+                    </td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155;white-space:nowrap;">${escapeHtml(it.tag || '-')}</td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:12px;color:#475569;">${typeof it.percentageOfTotal === 'number' ? it.percentageOfTotal.toFixed(1) + '%' : '-'}</td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;white-space:nowrap;">${escapeHtml(it.amount || '0,00 lei')}</td>
+                </tr>
+            `).join('');
+
+            const tipsHtml = tips.map(t => `
+                <li style="margin-bottom:8px;">
+                    <strong>${escapeHtml(t.title || '')}:</strong> ${escapeHtml(t.description || '')}
+                </li>
+            `).join('');
+
+            const printWindow = window.open('', '_blank', 'width=900,height=750');
+            if (!printWindow) {
+                allExpanded = false;
+                toggleAllLineItems();
+                window.print();
+                showToast('S-a deschis dialogul de printare / salvare PDF.');
+                return;
+            }
+
+            const htmlReport = `<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <title>Raport Interpretare Factură - ${escapeHtml(d.providerName || '')}</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 28px; line-height: 1.5; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 20px; }
+        .badge { display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+        .total-box { background: #0f172a; color: #ffffff; padding: 14px 20px; border-radius: 12px; text-align: right; }
+        .total-box .amount { font-size: 24px; font-weight: 800; color: #34d399; }
+        .summary-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 14px 16px; margin-bottom: 18px; }
+        .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+        .stat { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; }
+        .stat-label { font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: 700; }
+        .stat-val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; margin-bottom: 20px; }
+        th { background: #f1f5f9; text-align: left; padding: 9px 8px; font-size: 12px; text-transform: uppercase; color: #334155; border-bottom: 2px solid #cbd5e1; }
+        .footer { font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 10px; margin-top: 20px; }
+        @media print { body { margin: 12px; } }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <span class="badge">${escapeHtml(d.category || 'Factură')}</span>
+            <h1 style="margin:8px 0 4px 0;font-size:22px;">${escapeHtml(d.providerName || 'Furnizor')}</h1>
+            <div style="font-size:13px;color:#475569;">Perioada: <strong>${escapeHtml(d.billingPeriod || '-')}</strong> | Scadență: <strong>${escapeHtml(d.dueDate || '-')}</strong></div>
+        </div>
+        <div class="total-box">
+            <div style="font-size:11px;text-transform:uppercase;color:#cbd5e1;">Total de plată</div>
+            <div class="amount">${escapeHtml(d.totalAmount || '0,00 lei')}</div>
+        </div>
+    </div>
+
+    <div class="summary-box">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;color:#059669;margin-bottom:4px;">Explicație pe scurt (TL;DR)</div>
+        <div style="font-size:14px;">${escapeHtml(d.tldrSummary || '')}</div>
+    </div>
+
+    <div class="grid">
+        <div class="stat">
+            <div class="stat-label">Consum / Serviciu Real</div>
+            <div class="stat-val">${escapeHtml(chart.actualServiceAmount || '-')} (${chart.actualServicePercentage || 0}%)</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Taxe, TVA & Rețea</div>
+            <div class="stat-val">${escapeHtml(chart.taxesAndFeesAmount || '-')} (${chart.taxesAndFeesPercentage || 0}%)</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Consum & Tip Citire</div>
+            <div class="stat-val">${escapeHtml(cons.totalConsumption || '-')} • ${escapeHtml(cons.readingType || '-')}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Cost final mediu</div>
+            <div class="stat-val">${escapeHtml(cons.effectiveUnitPrice || '-')}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Tarif unitar identificat pe factură</div>
+            <div class="stat-val">${escapeHtml(cons.contractualUnitTariff?.display || 'Neidentificat')}</div>
+        </div>
+    </div>
+
+    <h2 style="font-size:16px;margin-bottom:6px;">Defalcare Linie cu Linie</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>Element Factură & Explicație</th>
+                <th>Categorie</th>
+                <th style="text-align:right;">Pondere</th>
+                <th style="text-align:right;">Sumă</th>
+            </tr>
+        </thead>
+        <tbody>
+            ${itemsRowsHtml}
+        </tbody>
+    </table>
+
+    ${tips.length > 0 ? `<h2 style="font-size:16px;margin-bottom:6px;">Sfaturi & Atenționări</h2><ul style="font-size:13px;padding-left:18px;">${tipsHtml}</ul>` : ''}
+
+    <div class="footer">
+        Generat cu Interpretator Facturi • Mod analiză: ${escapeHtml(currentAnalysisModeLabel || 'Standard')} • Data exportului: ${new Date().toLocaleDateString('ro-RO')}
+    </div>
+    <script>
+        window.onload = function() {
+            setTimeout(function() { window.print(); }, 250);
+        };
+    <\/script>
+</body>
+</html>`;
+
+            printWindow.document.open();
+            printWindow.document.write(htmlReport);
+            printWindow.document.close();
+            showToast('Raportul PDF a fost pregătit pentru salvare / printare!');
+        }
+
+        function exportAsCsv() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const cons = d.consumptionAnalysis || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+
+            const escCsv = (val) => {
+                let str = String(val ?? '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""');
+                // Prevenim formula injection la deschiderea CSV-ului în Excel/LibreOffice.
+                if (/^[\s\u0000-\u001f]*[=+@\-]/.test(str)) str = "'" + str;
+                return `"${str}"`;
+            };
+
+            const rows = [
+                ['RAPORT INTERPRETARE FACTURĂ', ''],
+                ['Furnizor', d.providerName || ''],
+                ['Categorie', d.category || ''],
+                ['Perioadă facturată', d.billingPeriod || ''],
+                ['Data scadentă', d.dueDate || ''],
+                ['Total de plată', d.totalAmount || ''],
+                ['Consum facturat', cons.totalConsumption || ''],
+                ['Cost final mediu', cons.effectiveUnitPrice || ''],
+                ['Tarif unitar identificat pe factură', cons.contractualUnitTariff?.display || 'Neidentificat'],
+                ['Tip citire', cons.readingType || ''],
+                ['Consum / Serviciu real', `${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`],
+                ['Taxe, TVA și rețea', `${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`],
+                ['Rezumat pe scurt', d.tldrSummary || ''],
+                [],
+                ['Element Factură', 'Categorie', 'Sumă', 'Pondere (%)', 'Explicație pe înțelesul tuturor']
+            ];
+
+            items.forEach(it => {
+                rows.push([
+                    it.originalName || '',
+                    it.tag || '',
+                    it.amount || '',
+                    typeof it.percentageOfTotal === 'number' ? it.percentageOfTotal.toFixed(1).replace('.', ',') + '%' : '',
+                    it.plainExplanation || ''
+                ]);
+            });
+
+            rows.push([]);
+            rows.push(['TOTAL DE PLATĂ', '', d.totalAmount || '', '100%', '']);
+
+            const csvContent = '\uFEFF' + rows.map(r => r.map(escCsv).join(';')).join('\r\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            triggerFileDownload(blob, getSanitizedExportFilename('csv'));
+            showToast('Fișierul Excel (.CSV) a fost descărcat!');
+        }
+
+        function exportAsJson() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const exportPayload = {
+                exportedAt: new Date().toISOString(),
+                analysisMode: currentAnalysisModeLabel,
+                invoiceAnalysis: currentAnalysisData,
+                extractedText: lastExtractedRawText || undefined
+            };
+
+            const jsonStr = JSON.stringify(exportPayload, null, 2);
+            const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+            triggerFileDownload(blob, getSanitizedExportFilename('json'));
+            showToast('Datele JSON au fost descărcate!');
+        }
+
+        function copySummaryToClipboard() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de copiat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+
+            const linesText = items
+                .map(it => `• ${it.originalName}: ${it.amount} (${it.tag})`)
+                .join('\n');
+
+            const summaryText = [
+                `📄 *REZUMAT FACTURĂ — ${d.providerName || 'Furnizor'}* (${d.category || 'Utilități'})`,
+                `💰 *Total de plată:* ${d.totalAmount || '-'}`,
+                `📅 *Scadență:* ${d.dueDate || '-'} | *Perioadă:* ${d.billingPeriod || '-'}`,
+                ``,
+                `💡 *Pe scurt:* ${d.tldrSummary || ''}`,
+                ``,
+                `📊 *Structură costuri:*`,
+                `- Consum / Serviciu real: ${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`,
+                `- Taxe, TVA & Rețea: ${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`,
+                ``,
+                `📋 *Defalcare pe linii:*`,
+                linesText
+            ].join('\n');
+
+            const tempTextarea = document.createElement('textarea');
+            tempTextarea.value = summaryText;
+            tempTextarea.style.position = 'fixed';
+            tempTextarea.style.left = '-9999px';
+            document.body.appendChild(tempTextarea);
+            tempTextarea.select();
+
+            try {
+                const ok = document.execCommand('copy');
+                if (ok) {
+                    showToast('Rezumatul a fost copiat! Îl poți lipi direct în WhatsApp sau Email.');
+                } else {
+                    throw new Error('execCommand failed');
+                }
+            } catch (_) {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(summaryText)
+                        .then(() => showToast('Rezumatul a fost copiat în clipboard!'))
+                        .catch(() => showToast('Nu s-a putut copia automat textul.', true));
+                } else {
+                    showToast('Nu s-a putut copia automat textul.', true);
+                }
+            } finally {
+                document.body.removeChild(tempTextarea);
+            }
+        }
+    </script>
+</body>
+</html>
+, 'i'));
+            const currencyBefore = source.match(new RegExp('^(.{3,160}?)\\s+(?:lei|ron)\\s+(' + amountPattern + ')\\s*
+        function findAmbiguousFinancialRows(lines) {
+            const costLabel = /\b(?:energie|consum|furnizare|distributie|transport|servicii|tarif|abonament|taxa|tva|acciza|certificate verzi|cogenerare|penalitati|dobanda|regularizare|ajustare|contributie|chirie|echipament|internet|telefonie|gaze|electricitate|canalizare|apa)\b/i;
+            const warnings = [];
+            for (const rawLine of (Array.isArray(lines) ? lines : [])) {
+                const line = String(rawLine || '').trim();
+                const normalizedLine = line.toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                if (!line || isNonFinancialTechnicalRow(line) || !costLabel.test(normalizedLine)) continue;
+                if (!(/\b(?:lei|ron)\b/i.test(line) || /[:=]/.test(line))) continue;
+                if (extractTrailingInvoiceAmount(line) !== null) continue;
+                const numericLikeTokens = line.match(/-?[0-9OoIl|SBbZz][0-9OoIl|SBbZz.,\s]{0,15}/g) || [];
+                const hasAmbiguousCharacter = numericLikeTokens.some(token => /\d/.test(token) && /[SBbZz]/.test(token));
+                if (!hasAmbiguousCharacter) continue;
+                warnings.push(line.slice(0, 140));
+                if (warnings.length >= 5) break;
+            }
+            return warnings;
+        }
+
+        function getInvoiceTotalPriority(line) {
+            const normalized = String(line || '').toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            // Excludem baze, subtotaluri și totaluri parțiale pe componente.
+            if (/\b(?:subtotal|sub-total|baza\s+(?:de\s+)?impozabil[ăa]?|valoare\s+fara\s+tva|total\s+(?:tva|energie|consum|kwh|mc|cantitate|servicii|taxe))\b/i.test(normalized)) return 0;
+            if (/\b(?:suma\s+de\s+plata|valoare\s+totala\s+de\s+plata|total\s+de\s+(?:plata|achitat)|totalul\s+de\s+(?:plata|achitat))\b/i.test(normalized)) return 3;
+            if (/\btotal(?:ul)?\s+(?:factura|facturii|general|final)\b/i.test(normalized)) return 2;
+            if (/^\s*total(?:ul)?\s*[:=]/i.test(normalized)) return 1;
+            return 0;
+        }
+
+        function extractExplicitInvoiceTotal(line) {
+            if (!getInvoiceTotalPriority(line)) return null;
+            const amounts = extractAmountsFromLine(line);
+            if (amounts.length) return amounts[amounts.length - 1];
+            return extractTrailingInvoiceAmount(line);
+        }
+
+        function toggleOcrTextPanel() {
+            const panel = document.getElementById('ocr-extracted-panel');
+            panel.classList.toggle('hidden');
+        }
+
+        function reanalyzeEditedText() {
+            const editedText = document.getElementById('extracted-text-editor').value.trim();
+            if (!editedText) {
+                showNotification('Text gol', 'Introdu sau păstrează textul facturii înainte de re-analizare.', 'error');
+                return;
+            }
+            lastExtractedRawText = editedText;
+            const parsed = parseRomanianInvoiceLocal(editedText);
+            renderDashboard(parsed, 'Recalculat din textul editat', editedText);
+            showToast('Sumele și explicațiile au fost recalculate!');
+        }
+
+        // ==========================================
+        // 6. RANDARE DASHBOARD & UI HELPERS
+        // ==========================================
+        function startLoadingAnimation(title, subtitle) {
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.remove('hidden');
+
+            document.getElementById('loading-title').textContent = title;
+            document.getElementById('loading-subtitle').textContent = subtitle;
+
+            let step = 1;
+            if (loadingInterval) clearInterval(loadingInterval);
+            loadingInterval = setInterval(() => {
+                step = (step % 3) + 1;
+                [1, 2, 3].forEach(i => {
+                    const dot = document.getElementById(`step-dot-${i}`);
+                    if (dot) {
+                        dot.className = i === step
+                            ? 'w-3 h-3 rounded-full bg-emerald-600 transition-all'
+                            : 'w-2.5 h-2.5 rounded-full bg-slate-200 transition-all';
+                    }
+                });
+            }, 600);
+        }
+
+        function stopLoadingAnimation() {
+            if (loadingInterval) {
+                clearInterval(loadingInterval);
+                loadingInterval = null;
+            }
+        }
+
+        function renderDashboard(data, modeLabel = "Analiză completă", rawExtractedText = "") {
+            currentAnalysisData = data;
+            currentAnalysisModeLabel = modeLabel;
+            saveCurrentAnalysisToHistory(data, modeLabel);
+            stopLoadingAnimation();
+            document.getElementById('ocr-progress-box').classList.add('hidden');
+
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('results-section').classList.remove('hidden');
+
+            // Panou text OCR editabil
+            const toggleOcrBtn = document.getElementById('toggle-ocr-text-btn');
+            const ocrPanel = document.getElementById('ocr-extracted-panel');
+            const editor = document.getElementById('extracted-text-editor');
+            if (rawExtractedText && rawExtractedText.trim().length > 0) {
+                toggleOcrBtn.classList.remove('hidden');
+                editor.value = rawExtractedText;
+            } else {
+                toggleOcrBtn.classList.add('hidden');
+                ocrPanel.classList.add('hidden');
+            }
+
+            // Header & TL;DR
+            document.getElementById('res-category').textContent = data.category || 'Factură';
+            document.getElementById('res-source-mode').innerHTML = `<i class="fa-solid fa-check-circle"></i> ${escapeHtml(modeLabel)}`;
+            document.getElementById('res-provider').textContent = data.providerName || 'Furnizor';
+            document.getElementById('res-period').innerHTML = `<i class="fa-regular fa-calendar text-emerald-400"></i> <span>Perioada: ${escapeHtml(data.billingPeriod || '-')}</span>`;
+            document.getElementById('res-total').textContent = data.totalAmount || '0,00 lei';
+            const totalStatus = document.getElementById('res-total-status');
+            if (totalStatus) {
+                const totalDetected = data.validation ? data.validation.totalWasDetected !== false : true;
+                totalStatus.textContent = totalDetected ? 'Total identificat în document' : 'Total estimat din linii — verificare manuală necesară';
+                totalStatus.className = totalDetected
+                    ? 'text-[11px] text-emerald-300 block mb-1'
+                    : 'text-[11px] text-amber-300 font-bold block mb-1';
+            }
+            document.getElementById('res-due-date').textContent = `Scadent la: ${data.dueDate || '-'}`;
+            document.getElementById('res-tldr-explanation').textContent = data.tldrSummary || '';
+
+            // Carduri comparative sume
+            const chart = data.costBreakdownChart || {};
+            const items = Array.isArray(data.lineItems) ? data.lineItems : [];
+            const linesNumericSum = items.reduce((acc, it) => {
+                const n = typeof it.numericAmount === 'number' ? it.numericAmount : (parseRomanianNumber(it.amount) || 0);
+                return acc + n;
+            }, 0);
+
+            document.getElementById('hero-service-amount').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('hero-service-pct').textContent = `${chart.actualServicePercentage || 0}% din total`;
+            document.getElementById('hero-taxes-amount').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('hero-taxes-pct').textContent = `${chart.taxesAndFeesPercentage || 0}% din total`;
+            document.getElementById('hero-lines-sum').textContent = formatLei(linesNumericSum);
+            document.getElementById('hero-lines-status').textContent = `${items.length} ${items.length === 1 ? 'linie identificată' : 'linii identificate'}`;
+
+            // Bară vizuală Consum Real vs Taxe
+            const actualPct = Math.min(100, Math.max(0, Number(chart.actualServicePercentage) || 0));
+            const taxesPct = Math.min(100, Math.max(0, Number(chart.taxesAndFeesPercentage) || 0));
+
+            const barActual = document.getElementById('bar-actual-cost');
+            const barTaxes = document.getElementById('bar-taxes-fees');
+            barActual.style.width = `${actualPct}%`;
+            barActual.textContent = actualPct >= 12 ? `${actualPct}%` : '';
+            barTaxes.style.width = `${taxesPct}%`;
+            barTaxes.textContent = taxesPct >= 12 ? `${taxesPct}%` : '';
+
+            document.getElementById('chart-service-val').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('chart-service-pct').textContent = `${actualPct}%`;
+            document.getElementById('chart-taxes-val').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('chart-taxes-pct').textContent = `${taxesPct}%`;
+
+            // Analiză consum & citire
+            const cons = data.consumptionAnalysis || {};
+            document.getElementById('res-consumption-total').textContent = cons.totalConsumption || '-';
+            document.getElementById('res-unit-price').textContent = cons.effectiveUnitPrice || '-';
+            const tariffElement = document.getElementById('res-contractual-tariff');
+            if (tariffElement) tariffElement.textContent = cons.contractualUnitTariff?.display || 'Neidentificat pe factură';
+            document.getElementById('reading-explanation-box').textContent = cons.readingExplanation || '';
+
+            const readingBadge = document.getElementById('reading-badge');
+            if (cons.isEstimated) {
+                readingBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800';
+                readingBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(cons.readingType || 'Estimare')}`;
+            } else {
+                readingBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800';
+                readingBadge.innerHTML = `<i class="fa-solid fa-check"></i> ${escapeHtml(cons.readingType || 'Confirmat')}`;
+            }
+
+            // Defalcare linie cu linie
+            const lineContainer = document.getElementById('res-line-items');
+            lineContainer.innerHTML = items.length ? items.map((item, idx) => {
+                const tagColors = getTagBadgeStyle(item.tag);
+                const pctStr = typeof item.percentageOfTotal === 'number' ? `${item.percentageOfTotal.toFixed(1)}%` : '';
+                return `
+                    <div class="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/40 hover:border-slate-300 transition-all">
+                        <button type="button" onclick="toggleLineItem(${idx})" class="w-full p-4 sm:px-5 flex items-center justify-between gap-4 text-left">
+                            <div class="min-w-0 flex-1">
+                                <div class="flex flex-wrap items-center gap-2 mb-1">
+                                    <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-bold ${tagColors}">${escapeHtml(item.tag || 'Element')}</span>
+                                    ${pctStr ? `<span class="text-[11px] font-semibold text-slate-400">${pctStr} din factură</span>` : ''}
+                                </div>
+                                <p class="text-sm sm:text-base font-bold text-navy-900 leading-snug">${escapeHtml(item.originalName || '')}</p>
+                            </div>
+                            <div class="flex items-center gap-3 shrink-0">
+                                <span class="text-base sm:text-lg font-extrabold text-navy-900">${escapeHtml(item.amount || '0,00 lei')}</span>
+                                <i id="chevron-${idx}" class="fa-solid fa-chevron-down text-slate-400 text-xs chevron-rotate chevron-open"></i>
+                            </div>
+                        </button>
+                        <div id="line-body-${idx}" class="px-4 sm:px-5 pb-4 pt-1 border-t border-slate-200/70 bg-white text-xs sm:text-sm text-slate-600 leading-relaxed">
+                            <span class="font-bold text-emerald-700">Pe înțelesul tău:</span> ${escapeHtml(item.plainExplanation || '')}
+                        </div>
+                    </div>
+                `;
+            }).join('') : '<p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-4">Nu au fost identificate linii de cost sigure. Verifică textul OCR înainte de a interpreta defalcarea.</p>';
+            allExpanded = true;
+
+            // Sfaturi & atenționări
+            const tips = Array.isArray(data.tipsAndAlerts) ? data.tipsAndAlerts : [];
+            const tipsContainer = document.getElementById('res-tips-list');
+            tipsContainer.innerHTML = tips.map(t => {
+                const isAlert = t.type === 'alert';
+                return `
+                    <div class="p-4 rounded-2xl border ${isAlert ? 'bg-amber-50/80 border-amber-200' : 'bg-emerald-50/70 border-emerald-200'} flex items-start gap-3">
+                        <div class="w-9 h-9 rounded-xl ${isAlert ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'} flex items-center justify-center shrink-0 mt-0.5">
+                            <i class="fa-solid ${isAlert ? 'fa-triangle-exclamation' : 'fa-piggy-bank'}"></i>
+                        </div>
+                        <div>
+                            <h4 class="text-sm font-extrabold text-navy-900">${escapeHtml(t.title || '')}</h4>
+                            <p class="text-xs sm:text-sm text-slate-700 mt-1 leading-relaxed">${escapeHtml(t.description || '')}</p>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function getTagBadgeStyle(tag) {
+            const t = (tag || '').toLowerCase();
+            if (t.includes('consum')) return 'bg-emerald-100 text-emerald-800';
+            if (t.includes('abonament')) return 'bg-blue-100 text-blue-800';
+            if (t.includes('rețea') || t.includes('retea') || t.includes('transport')) return 'bg-indigo-100 text-indigo-800';
+            if (t.includes('penalit') || t.includes('restan')) return 'bg-rose-100 text-rose-800';
+            return 'bg-slate-200 text-slate-800';
+        }
+
+        function toggleLineItem(idx) {
+            const body = document.getElementById(`line-body-${idx}`);
+            const chev = document.getElementById(`chevron-${idx}`);
+            if (!body) return;
+            body.classList.toggle('hidden');
+            if (chev) chev.classList.toggle('chevron-open');
+        }
+
+        function toggleAllLineItems() {
+            allExpanded = !allExpanded;
+            const bodies = document.querySelectorAll('[id^="line-body-"]');
+            const chevs = document.querySelectorAll('[id^="chevron-"]');
+            bodies.forEach(b => b.classList.toggle('hidden', !allExpanded));
+            chevs.forEach(c => c.classList.toggle('chevron-open', allExpanded));
+        }
+
+        // ==========================================
+        // ISTORIC LOCAL PRIVAT (fără fișiere sau OCR brut)
+        // ==========================================
+        const HISTORY_STORAGE_KEY = 'interpretatorFacturi.history.v1';
+        const HISTORY_MAX_ITEMS = 40;
+        let activeHistoryId = null;
+
+        function readInvoiceHistory() {
+            try {
+                const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+                if (!raw) return [];
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed.filter(x => x && x.id && x.data) : [];
+            } catch (error) {
+                console.warn('Istoricul local nu poate fi citit:', error);
+                return [];
+            }
+        }
+
+        function writeInvoiceHistory(items) {
+            try {
+                localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, HISTORY_MAX_ITEMS)));
+                return true;
+            } catch (error) {
+                console.warn('Istoricul local nu a putut fi salvat:', error);
+                showToast('Spațiul local este indisponibil sau plin. Exportă raportul și eliberează spațiu.', true);
+                return false;
+            }
+        }
+
+        function saveCurrentAnalysisToHistory(data, modeLabel) {
+            if (!data || typeof data !== 'object') return;
+            const items = readInvoiceHistory();
+            const id = activeHistoryId || (window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'inv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+            const record = {
+                id,
+                savedAt: new Date().toISOString(),
+                providerName: data.providerName || 'Furnizor necunoscut',
+                category: data.category || 'Factură',
+                billingPeriod: data.billingPeriod || '',
+                dueDate: data.dueDate || '',
+                totalAmount: data.totalAmount || '',
+                totalWasDetected: data.validation ? data.validation.totalWasDetected : null,
+                modeLabel: modeLabel || 'Analiză locală',
+                data
+            };
+            const next = [record, ...items.filter(item => item.id !== id)].slice(0, HISTORY_MAX_ITEMS);
+            if (writeInvoiceHistory(next)) activeHistoryId = id;
+        }
+
+        function showHistory() {
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('history-section').classList.remove('hidden');
+            renderHistoryList();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function closeHistory() {
+            document.getElementById('history-section').classList.add('hidden');
+            if (currentAnalysisData) document.getElementById('results-section').classList.remove('hidden');
+            else document.getElementById('input-section').classList.remove('hidden');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function renderHistoryList() {
+            const container = document.getElementById('history-list');
+            if (!container) return;
+            const query = (document.getElementById('history-search')?.value || '').trim().toLocaleLowerCase('ro-RO');
+            const all = readInvoiceHistory();
+            renderHistoryComparison(all);
+            const filtered = all.filter(item => [item.providerName, item.category, item.billingPeriod, item.dueDate, item.totalAmount]
+                .some(value => String(value || '').toLocaleLowerCase('ro-RO').includes(query)));
+            if (!filtered.length) {
+                container.innerHTML = '<div class="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500">' +
+                    (all.length ? 'Nu există facturi care să corespundă căutării.' : 'Nu ai încă facturi salvate. Analizează o factură pentru a crea primul raport.') + '</div>';
+            } else {
+                container.innerHTML = filtered.map(item => {
+                    const safeId = escapeHtml(item.id);
+                    const status = item.totalWasDetected === false
+                        ? '<span class="text-amber-700 bg-amber-50 px-2 py-1 rounded-lg text-[11px] font-bold">Total estimat</span>'
+                        : '<span class="text-emerald-700 bg-emerald-50 px-2 py-1 rounded-lg text-[11px] font-bold">Raport salvat</span>';
+                    return `<article class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="min-w-0"><div class="flex flex-wrap items-center gap-2"><h3 class="font-extrabold text-navy-900">${escapeHtml(item.providerName)}</h3>${status}</div>
+                        <p class="text-xs text-slate-500 mt-1">${escapeHtml(item.category)} · Perioada: ${escapeHtml(item.billingPeriod || '-')} · Scadență: ${escapeHtml(item.dueDate || '-')}</p>
+                        <p class="text-xs text-slate-400 mt-1">Salvat: ${escapeHtml(new Date(item.savedAt).toLocaleString('ro-RO'))}</p></div>
+                        <div class="flex items-center gap-2 shrink-0"><strong class="text-lg text-navy-900">${escapeHtml(item.totalAmount || '-')}</strong>
+                        <button type="button" data-history-open="${safeId}" onclick="openHistoryItem(this.dataset.historyOpen)" class="px-3 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700">Deschide</button>
+                        <button type="button" data-history-delete="${safeId}" onclick="deleteHistoryItem(this.dataset.historyDelete)" aria-label="Șterge factura" class="px-3 py-2 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100"><i class="fa-solid fa-trash-can"></i></button></div>
+                    </article>`;
+                }).join('');
+            }
+            const note = document.getElementById('history-storage-note');
+            if (note) note.textContent = `${all.length} din maximum ${HISTORY_MAX_ITEMS} rapoarte păstrate pe acest dispozitiv. Istoricul nu se sincronizează între dispozitive.`;
+        }
+
+        function parseHistoryPeriodMonth(period) {
+            const match = String(period || '').match(/(\d{2})[./-](\d{2})[./-](\d{4})/);
+            if (!match) return null;
+            const month = Number(match[2]);
+            const year = Number(match[3]);
+            if (month < 1 || month > 12 || year < 2000 || year > 2100) return null;
+            return { key: `${year}-${String(month).padStart(2, '0')}`, label: new Date(year, month - 1, 1).toLocaleDateString('ro-RO', { month: 'long', year: 'numeric' }) };
+        }
+
+        function parseHistoryMoney(value) {
+            const match = String(value || '').match(/-?\d[\d\s.,]*/);
+            if (!match) return null;
+            const parsed = parseRomanianNumber(match[0].trim());
+            return Number.isFinite(parsed) ? parsed : null;
+        }
+
+        function parseHistoryConsumption(data) {
+            const text = data?.consumptionAnalysis?.totalConsumption || '';
+            const match = String(text).match(/([\d][\d\s.,]*)\s*(kWh|mc)\b/i);
+            if (!match) return null;
+            const value = parseRomanianNumber(match[1].trim());
+            if (!Number.isFinite(value) || value <= 0) return null;
+            return { value, unit: match[2].toLowerCase() };
+        }
+
+        function renderHistoryComparison(items) {
+            const container = document.getElementById('history-comparison');
+            if (!container) return;
+            const groups = new Map();
+            items.forEach(item => {
+                const period = parseHistoryPeriodMonth(item.billingPeriod);
+                const consumption = parseHistoryConsumption(item.data);
+                const amount = parseHistoryMoney(item.totalAmount);
+                if (!period || amount === null) return;
+                const category = String(item.category || '').trim();
+                const provider = String(item.providerName || '').trim();
+                if (!provider || !category || /necunoscut|detectat din factur/i.test(provider)) return;
+                const groupKey = `${provider.toLocaleLowerCase('ro-RO')}| ${category.toLocaleLowerCase('ro-RO')}`;
+                if (!groups.has(groupKey)) groups.set(groupKey, { provider, category, months: new Map() });
+                const group = groups.get(groupKey);
+                const existing = group.months.get(period.key);
+                if (!existing || new Date(item.savedAt) > new Date(existing.savedAt)) {
+                    group.months.set(period.key, { ...period, amount, consumption, savedAt: item.savedAt });
+                }
+            });
+
+            const comparable = [...groups.values()].filter(group => group.months.size >= 2);
+            if (!comparable.length) {
+                container.innerHTML = '<div><h3 class="font-extrabold text-navy-900"><i class="fa-solid fa-chart-line text-emerald-600 mr-2"></i>Comparație lunară</h3><p class="text-sm text-slate-500 mt-2">Comparațiile apar după ce ai cel puțin două facturi cu perioade recunoscute pentru același furnizor și aceeași categorie. Pentru consum, factura trebuie să conțină o valoare numerică în kWh sau mc.</p></div>';
+                return;
+            }
+
+            const money = value => value.toLocaleString('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' lei';
+            container.innerHTML = '<div><h3 class="font-extrabold text-navy-900"><i class="fa-solid fa-chart-line text-emerald-600 mr-2"></i>Comparație lunară</h3><p class="text-xs text-slate-500 mt-1">Se compară doar luni diferite pentru același furnizor și aceeași categorie. Valorile sunt preluate din rapoartele salvate.</p></div>' +
+                comparable.map(group => {
+                    const months = [...group.months.values()].sort((a, b) => a.key.localeCompare(b.key));
+                    const rows = months.map((month, index) => {
+                        const previous = index > 0 ? months[index - 1] : null;
+                        const delta = previous ? month.amount - previous.amount : null;
+                        const deltaText = delta === null ? '—' : `${delta > 0 ? '+' : ''}${money(delta)}`;
+                        const deltaClass = delta === null ? 'text-slate-400' : delta > 0 ? 'text-rose-600' : delta < 0 ? 'text-emerald-700' : 'text-slate-500';
+                        const consumptionText = month.consumption ? `${month.consumption.value.toLocaleString('ro-RO')} ${month.consumption.unit}` : '—';
+                        const previousConsumption = previous?.consumption && month.consumption && previous.consumption.unit === month.consumption.unit
+                            ? month.consumption.value - previous.consumption.value : null;
+                        const consumptionDelta = previousConsumption === null ? '—' : `${previousConsumption > 0 ? '+' : ''}${previousConsumption.toLocaleString('ro-RO')} ${month.consumption.unit}`;
+                        return `<tr class="border-t border-slate-100"><td class="py-2 pr-3 capitalize">${escapeHtml(month.label)}</td><td class="py-2 pr-3 text-right font-semibold">${money(month.amount)}</td><td class="py-2 pr-3 text-right ${deltaClass}">${deltaText}</td><td class="py-2 pr-3 text-right">${consumptionText}</td><td class="py-2 text-right text-slate-500">${consumptionDelta}</td></tr>`;
+                    }).join('');
+                    return `<div class="border border-slate-200 rounded-xl p-3"><div class="font-bold text-sm text-navy-900">${escapeHtml(group.provider)} <span class="font-normal text-slate-500">· ${escapeHtml(group.category)}</span></div><div class="overflow-x-auto mt-2"><table class="w-full text-xs min-w-[560px]"><thead><tr class="text-slate-500"><th class="text-left py-2 pr-3">Luna</th><th class="text-right py-2 pr-3">Total</th><th class="text-right py-2 pr-3">Diferență total</th><th class="text-right py-2 pr-3">Consum</th><th class="text-right py-2">Diferență consum</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+                }).join('');
+        }
+
+        function openHistoryItem(id) {
+            const item = readInvoiceHistory().find(entry => entry.id === id);
+            if (!item) { showToast('Raportul nu mai există în istoric.', true); renderHistoryList(); return; }
+            activeHistoryId = item.id;
+            document.getElementById('history-section').classList.add('hidden');
+            lastExtractedRawText = '';
+            renderDashboard(item.data, item.modeLabel || 'Raport din istoric', '');
+        }
+
+        function deleteHistoryItem(id) {
+            const items = readInvoiceHistory();
+            if (!items.some(item => item.id === id)) return;
+            if (!confirm('Ștergi definitiv acest raport din istoricul local?')) return;
+            writeInvoiceHistory(items.filter(item => item.id !== id));
+            if (activeHistoryId === id) activeHistoryId = null;
+            renderHistoryList();
+        }
+
+        function clearHistory() {
+            const items = readInvoiceHistory();
+            if (!items.length) { showToast('Istoricul este deja gol.'); return; }
+            if (!confirm('Ștergi toate rapoartele salvate în acest browser? Acțiunea nu poate fi anulată.')) return;
+            try {
+                localStorage.removeItem(HISTORY_STORAGE_KEY);
+                activeHistoryId = null;
+                renderHistoryList();
+                showToast('Istoricul local a fost șters.');
+            } catch (error) {
+                showToast('Nu s-a putut șterge istoricul local.', true);
+            }
+        }
+
+        function resetApp() {
+            stopLoadingAnimation();
+            activeHistoryId = null;
+            document.getElementById('history-section')?.classList.add('hidden');
+            clearFile();
+            lastExtractedRawText = '';
+            currentAnalysisData = null;
+            currentAnalysisModeLabel = '';
+            const editor = document.getElementById('extracted-text-editor');
+            if (editor) editor.value = '';
+            hideNotification();
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('input-section').classList.remove('hidden');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function showNotification(title, message, type = 'error', showDemoAction = false) {
+            const banner = document.getElementById('notification-banner');
+            const icon = document.getElementById('notification-icon');
+            const titleEl = document.getElementById('notification-title');
+            const msgEl = document.getElementById('notification-message');
+            const actionsEl = document.getElementById('notification-actions');
+
+            titleEl.textContent = title;
+            msgEl.textContent = message;
+
+            if (type === 'error') {
+                banner.className = 'mb-6 rounded-2xl p-4 border bg-rose-50 border-rose-200 text-rose-900 flex items-start gap-3 fade-in';
+                icon.className = 'fa-solid fa-circle-exclamation mt-0.5 text-lg text-rose-600';
+            } else {
+                banner.className = 'mb-6 rounded-2xl p-4 border bg-amber-50 border-amber-200 text-amber-900 flex items-start gap-3 fade-in';
+                icon.className = 'fa-solid fa-circle-info mt-0.5 text-lg text-amber-600';
+            }
+
+            if (showDemoAction) {
+                actionsEl.classList.remove('hidden');
+            } else {
+                actionsEl.classList.add('hidden');
+            }
+
+            banner.classList.remove('hidden');
+        }
+
+        function hideNotification() {
+            const banner = document.getElementById('notification-banner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        function runFallbackDemoFromError() {
+            hideNotification();
+            loadSampleBill('electric');
+        }
+
+        function escapeHtml(unsafe) {
+            return String(unsafe)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        // ==========================================
+        // 7. FUNCȚIONALITĂȚI DE EXPORT (PDF, CSV/EXCEL, JSON, CLIPBOARD)
+        // ==========================================
+        function showToast(message, isError = false) {
+            const toast = document.getElementById('toast-notification');
+            const msgEl = document.getElementById('toast-message');
+            const iconEl = document.getElementById('toast-icon');
+
+            if (!toast || !msgEl || !iconEl) return;
+
+            msgEl.textContent = message;
+            iconEl.className = isError
+                ? 'fa-solid fa-circle-exclamation text-rose-400'
+                : 'fa-solid fa-circle-check text-emerald-400';
+
+            toast.classList.remove('hidden');
+            if (toastTimeout) clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 3500);
+        }
+
+        function getSanitizedExportFilename(extension) {
+            const provider = (currentAnalysisData?.providerName || 'factura')
+                .toLowerCase()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'factura';
+            const dateStr = new Date().toISOString().slice(0, 10);
+            return `interpretare-${provider}-${dateStr}.${extension}`;
+        }
+
+        function triggerFileDownload(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        function exportAsPdfPrint() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const cons = d.consumptionAnalysis || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+            const tips = Array.isArray(d.tipsAndAlerts) ? d.tipsAndAlerts : [];
+
+            const itemsRowsHtml = items.map(it => `
+                <tr>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">
+                        ${escapeHtml(it.originalName || '')}
+                        <div style="font-size:11px;font-weight:400;color:#475569;margin-top:3px;">${escapeHtml(it.plainExplanation || '')}</div>
+                    </td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155;white-space:nowrap;">${escapeHtml(it.tag || '-')}</td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:12px;color:#475569;">${typeof it.percentageOfTotal === 'number' ? it.percentageOfTotal.toFixed(1) + '%' : '-'}</td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;white-space:nowrap;">${escapeHtml(it.amount || '0,00 lei')}</td>
+                </tr>
+            `).join('');
+
+            const tipsHtml = tips.map(t => `
+                <li style="margin-bottom:8px;">
+                    <strong>${escapeHtml(t.title || '')}:</strong> ${escapeHtml(t.description || '')}
+                </li>
+            `).join('');
+
+            const printWindow = window.open('', '_blank', 'width=900,height=750');
+            if (!printWindow) {
+                allExpanded = false;
+                toggleAllLineItems();
+                window.print();
+                showToast('S-a deschis dialogul de printare / salvare PDF.');
+                return;
+            }
+
+            const htmlReport = `<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <title>Raport Interpretare Factură - ${escapeHtml(d.providerName || '')}</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 28px; line-height: 1.5; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 20px; }
+        .badge { display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+        .total-box { background: #0f172a; color: #ffffff; padding: 14px 20px; border-radius: 12px; text-align: right; }
+        .total-box .amount { font-size: 24px; font-weight: 800; color: #34d399; }
+        .summary-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 14px 16px; margin-bottom: 18px; }
+        .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+        .stat { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; }
+        .stat-label { font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: 700; }
+        .stat-val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; margin-bottom: 20px; }
+        th { background: #f1f5f9; text-align: left; padding: 9px 8px; font-size: 12px; text-transform: uppercase; color: #334155; border-bottom: 2px solid #cbd5e1; }
+        .footer { font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 10px; margin-top: 20px; }
+        @media print { body { margin: 12px; } }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <span class="badge">${escapeHtml(d.category || 'Factură')}</span>
+            <h1 style="margin:8px 0 4px 0;font-size:22px;">${escapeHtml(d.providerName || 'Furnizor')}</h1>
+            <div style="font-size:13px;color:#475569;">Perioada: <strong>${escapeHtml(d.billingPeriod || '-')}</strong> | Scadență: <strong>${escapeHtml(d.dueDate || '-')}</strong></div>
+        </div>
+        <div class="total-box">
+            <div style="font-size:11px;text-transform:uppercase;color:#cbd5e1;">Total de plată</div>
+            <div class="amount">${escapeHtml(d.totalAmount || '0,00 lei')}</div>
+        </div>
+    </div>
+
+    <div class="summary-box">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;color:#059669;margin-bottom:4px;">Explicație pe scurt (TL;DR)</div>
+        <div style="font-size:14px;">${escapeHtml(d.tldrSummary || '')}</div>
+    </div>
+
+    <div class="grid">
+        <div class="stat">
+            <div class="stat-label">Consum / Serviciu Real</div>
+            <div class="stat-val">${escapeHtml(chart.actualServiceAmount || '-')} (${chart.actualServicePercentage || 0}%)</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Taxe, TVA & Rețea</div>
+            <div class="stat-val">${escapeHtml(chart.taxesAndFeesAmount || '-')} (${chart.taxesAndFeesPercentage || 0}%)</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Consum & Tip Citire</div>
+            <div class="stat-val">${escapeHtml(cons.totalConsumption || '-')} • ${escapeHtml(cons.readingType || '-')}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Cost final mediu</div>
+            <div class="stat-val">${escapeHtml(cons.effectiveUnitPrice || '-')}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Tarif unitar identificat pe factură</div>
+            <div class="stat-val">${escapeHtml(cons.contractualUnitTariff?.display || 'Neidentificat')}</div>
+        </div>
+    </div>
+
+    <h2 style="font-size:16px;margin-bottom:6px;">Defalcare Linie cu Linie</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>Element Factură & Explicație</th>
+                <th>Categorie</th>
+                <th style="text-align:right;">Pondere</th>
+                <th style="text-align:right;">Sumă</th>
+            </tr>
+        </thead>
+        <tbody>
+            ${itemsRowsHtml}
+        </tbody>
+    </table>
+
+    ${tips.length > 0 ? `<h2 style="font-size:16px;margin-bottom:6px;">Sfaturi & Atenționări</h2><ul style="font-size:13px;padding-left:18px;">${tipsHtml}</ul>` : ''}
+
+    <div class="footer">
+        Generat cu Interpretator Facturi • Mod analiză: ${escapeHtml(currentAnalysisModeLabel || 'Standard')} • Data exportului: ${new Date().toLocaleDateString('ro-RO')}
+    </div>
+    <script>
+        window.onload = function() {
+            setTimeout(function() { window.print(); }, 250);
+        };
+    <\/script>
+</body>
+</html>`;
+
+            printWindow.document.open();
+            printWindow.document.write(htmlReport);
+            printWindow.document.close();
+            showToast('Raportul PDF a fost pregătit pentru salvare / printare!');
+        }
+
+        function exportAsCsv() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const cons = d.consumptionAnalysis || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+
+            const escCsv = (val) => {
+                let str = String(val ?? '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""');
+                // Prevenim formula injection la deschiderea CSV-ului în Excel/LibreOffice.
+                if (/^[\s\u0000-\u001f]*[=+@\-]/.test(str)) str = "'" + str;
+                return `"${str}"`;
+            };
+
+            const rows = [
+                ['RAPORT INTERPRETARE FACTURĂ', ''],
+                ['Furnizor', d.providerName || ''],
+                ['Categorie', d.category || ''],
+                ['Perioadă facturată', d.billingPeriod || ''],
+                ['Data scadentă', d.dueDate || ''],
+                ['Total de plată', d.totalAmount || ''],
+                ['Consum facturat', cons.totalConsumption || ''],
+                ['Cost final mediu', cons.effectiveUnitPrice || ''],
+                ['Tarif unitar identificat pe factură', cons.contractualUnitTariff?.display || 'Neidentificat'],
+                ['Tip citire', cons.readingType || ''],
+                ['Consum / Serviciu real', `${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`],
+                ['Taxe, TVA și rețea', `${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`],
+                ['Rezumat pe scurt', d.tldrSummary || ''],
+                [],
+                ['Element Factură', 'Categorie', 'Sumă', 'Pondere (%)', 'Explicație pe înțelesul tuturor']
+            ];
+
+            items.forEach(it => {
+                rows.push([
+                    it.originalName || '',
+                    it.tag || '',
+                    it.amount || '',
+                    typeof it.percentageOfTotal === 'number' ? it.percentageOfTotal.toFixed(1).replace('.', ',') + '%' : '',
+                    it.plainExplanation || ''
+                ]);
+            });
+
+            rows.push([]);
+            rows.push(['TOTAL DE PLATĂ', '', d.totalAmount || '', '100%', '']);
+
+            const csvContent = '\uFEFF' + rows.map(r => r.map(escCsv).join(';')).join('\r\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            triggerFileDownload(blob, getSanitizedExportFilename('csv'));
+            showToast('Fișierul Excel (.CSV) a fost descărcat!');
+        }
+
+        function exportAsJson() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const exportPayload = {
+                exportedAt: new Date().toISOString(),
+                analysisMode: currentAnalysisModeLabel,
+                invoiceAnalysis: currentAnalysisData,
+                extractedText: lastExtractedRawText || undefined
+            };
+
+            const jsonStr = JSON.stringify(exportPayload, null, 2);
+            const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+            triggerFileDownload(blob, getSanitizedExportFilename('json'));
+            showToast('Datele JSON au fost descărcate!');
+        }
+
+        function copySummaryToClipboard() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de copiat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+
+            const linesText = items
+                .map(it => `• ${it.originalName}: ${it.amount} (${it.tag})`)
+                .join('\n');
+
+            const summaryText = [
+                `📄 *REZUMAT FACTURĂ — ${d.providerName || 'Furnizor'}* (${d.category || 'Utilități'})`,
+                `💰 *Total de plată:* ${d.totalAmount || '-'}`,
+                `📅 *Scadență:* ${d.dueDate || '-'} | *Perioadă:* ${d.billingPeriod || '-'}`,
+                ``,
+                `💡 *Pe scurt:* ${d.tldrSummary || ''}`,
+                ``,
+                `📊 *Structură costuri:*`,
+                `- Consum / Serviciu real: ${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`,
+                `- Taxe, TVA & Rețea: ${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`,
+                ``,
+                `📋 *Defalcare pe linii:*`,
+                linesText
+            ].join('\n');
+
+            const tempTextarea = document.createElement('textarea');
+            tempTextarea.value = summaryText;
+            tempTextarea.style.position = 'fixed';
+            tempTextarea.style.left = '-9999px';
+            document.body.appendChild(tempTextarea);
+            tempTextarea.select();
+
+            try {
+                const ok = document.execCommand('copy');
+                if (ok) {
+                    showToast('Rezumatul a fost copiat! Îl poți lipi direct în WhatsApp sau Email.');
+                } else {
+                    throw new Error('execCommand failed');
+                }
+            } catch (_) {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(summaryText)
+                        .then(() => showToast('Rezumatul a fost copiat în clipboard!'))
+                        .catch(() => showToast('Nu s-a putut copia automat textul.', true));
+                } else {
+                    showToast('Nu s-a putut copia automat textul.', true);
+                }
+            } finally {
+                document.body.removeChild(tempTextarea);
+            }
+        }
+    </script>
+</body>
+</html>
+, 'i'));
+            const currencyMatch = currencyAfter || currencyBefore;
+            if (currencyMatch) {
+                const token = normalizeOcrAmountToken(currencyMatch[currencyAfter ? 1 : 2]);
+                if (!token) return null;
+                const amount = parseRomanianNumber(token);
+                if (Number.isFinite(amount) && Math.abs(amount) <= 10000000) return amount;
+            }
+
+            // Fără monedă acceptăm doar o etichetă financiară explicită și suma la final.
+            const labelMatch = source.match(new RegExp('^(.{3,160}?)\\s*(?:[:=]\\s*|\\s+)(' + amountPattern + ')\\s*
+        function findAmbiguousFinancialRows(lines) {
+            const costLabel = /\b(?:energie|consum|furnizare|distributie|transport|servicii|tarif|abonament|taxa|tva|acciza|certificate verzi|cogenerare|penalitati|dobanda|regularizare|ajustare|contributie|chirie|echipament|internet|telefonie|gaze|electricitate|canalizare|apa)\b/i;
+            const warnings = [];
+            for (const rawLine of (Array.isArray(lines) ? lines : [])) {
+                const line = String(rawLine || '').trim();
+                const normalizedLine = line.toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                if (!line || isNonFinancialTechnicalRow(line) || !costLabel.test(normalizedLine)) continue;
+                if (!(/\b(?:lei|ron)\b/i.test(line) || /[:=]/.test(line))) continue;
+                if (extractTrailingInvoiceAmount(line) !== null) continue;
+                const numericLikeTokens = line.match(/-?[0-9OoIl|SBbZz][0-9OoIl|SBbZz.,\s]{0,15}/g) || [];
+                const hasAmbiguousCharacter = numericLikeTokens.some(token => /\d/.test(token) && /[SBbZz]/.test(token));
+                if (!hasAmbiguousCharacter) continue;
+                warnings.push(line.slice(0, 140));
+                if (warnings.length >= 5) break;
+            }
+            return warnings;
+        }
+
+        function getInvoiceTotalPriority(line) {
+            const normalized = String(line || '').toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            // Excludem baze, subtotaluri și totaluri parțiale pe componente.
+            if (/\b(?:subtotal|sub-total|baza\s+(?:de\s+)?impozabil[ăa]?|valoare\s+fara\s+tva|total\s+(?:tva|energie|consum|kwh|mc|cantitate|servicii|taxe))\b/i.test(normalized)) return 0;
+            if (/\b(?:suma\s+de\s+plata|valoare\s+totala\s+de\s+plata|total\s+de\s+(?:plata|achitat)|totalul\s+de\s+(?:plata|achitat))\b/i.test(normalized)) return 3;
+            if (/\btotal(?:ul)?\s+(?:factura|facturii|general|final)\b/i.test(normalized)) return 2;
+            if (/^\s*total(?:ul)?\s*[:=]/i.test(normalized)) return 1;
+            return 0;
+        }
+
+        function extractExplicitInvoiceTotal(line) {
+            if (!getInvoiceTotalPriority(line)) return null;
+            const amounts = extractAmountsFromLine(line);
+            if (amounts.length) return amounts[amounts.length - 1];
+            return extractTrailingInvoiceAmount(line);
+        }
+
+        function toggleOcrTextPanel() {
+            const panel = document.getElementById('ocr-extracted-panel');
+            panel.classList.toggle('hidden');
+        }
+
+        function reanalyzeEditedText() {
+            const editedText = document.getElementById('extracted-text-editor').value.trim();
+            if (!editedText) {
+                showNotification('Text gol', 'Introdu sau păstrează textul facturii înainte de re-analizare.', 'error');
+                return;
+            }
+            lastExtractedRawText = editedText;
+            const parsed = parseRomanianInvoiceLocal(editedText);
+            renderDashboard(parsed, 'Recalculat din textul editat', editedText);
+            showToast('Sumele și explicațiile au fost recalculate!');
+        }
+
+        // ==========================================
+        // 6. RANDARE DASHBOARD & UI HELPERS
+        // ==========================================
+        function startLoadingAnimation(title, subtitle) {
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.remove('hidden');
+
+            document.getElementById('loading-title').textContent = title;
+            document.getElementById('loading-subtitle').textContent = subtitle;
+
+            let step = 1;
+            if (loadingInterval) clearInterval(loadingInterval);
+            loadingInterval = setInterval(() => {
+                step = (step % 3) + 1;
+                [1, 2, 3].forEach(i => {
+                    const dot = document.getElementById(`step-dot-${i}`);
+                    if (dot) {
+                        dot.className = i === step
+                            ? 'w-3 h-3 rounded-full bg-emerald-600 transition-all'
+                            : 'w-2.5 h-2.5 rounded-full bg-slate-200 transition-all';
+                    }
+                });
+            }, 600);
+        }
+
+        function stopLoadingAnimation() {
+            if (loadingInterval) {
+                clearInterval(loadingInterval);
+                loadingInterval = null;
+            }
+        }
+
+        function renderDashboard(data, modeLabel = "Analiză completă", rawExtractedText = "") {
+            currentAnalysisData = data;
+            currentAnalysisModeLabel = modeLabel;
+            saveCurrentAnalysisToHistory(data, modeLabel);
+            stopLoadingAnimation();
+            document.getElementById('ocr-progress-box').classList.add('hidden');
+
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('results-section').classList.remove('hidden');
+
+            // Panou text OCR editabil
+            const toggleOcrBtn = document.getElementById('toggle-ocr-text-btn');
+            const ocrPanel = document.getElementById('ocr-extracted-panel');
+            const editor = document.getElementById('extracted-text-editor');
+            if (rawExtractedText && rawExtractedText.trim().length > 0) {
+                toggleOcrBtn.classList.remove('hidden');
+                editor.value = rawExtractedText;
+            } else {
+                toggleOcrBtn.classList.add('hidden');
+                ocrPanel.classList.add('hidden');
+            }
+
+            // Header & TL;DR
+            document.getElementById('res-category').textContent = data.category || 'Factură';
+            document.getElementById('res-source-mode').innerHTML = `<i class="fa-solid fa-check-circle"></i> ${escapeHtml(modeLabel)}`;
+            document.getElementById('res-provider').textContent = data.providerName || 'Furnizor';
+            document.getElementById('res-period').innerHTML = `<i class="fa-regular fa-calendar text-emerald-400"></i> <span>Perioada: ${escapeHtml(data.billingPeriod || '-')}</span>`;
+            document.getElementById('res-total').textContent = data.totalAmount || '0,00 lei';
+            const totalStatus = document.getElementById('res-total-status');
+            if (totalStatus) {
+                const totalDetected = data.validation ? data.validation.totalWasDetected !== false : true;
+                totalStatus.textContent = totalDetected ? 'Total identificat în document' : 'Total estimat din linii — verificare manuală necesară';
+                totalStatus.className = totalDetected
+                    ? 'text-[11px] text-emerald-300 block mb-1'
+                    : 'text-[11px] text-amber-300 font-bold block mb-1';
+            }
+            document.getElementById('res-due-date').textContent = `Scadent la: ${data.dueDate || '-'}`;
+            document.getElementById('res-tldr-explanation').textContent = data.tldrSummary || '';
+
+            // Carduri comparative sume
+            const chart = data.costBreakdownChart || {};
+            const items = Array.isArray(data.lineItems) ? data.lineItems : [];
+            const linesNumericSum = items.reduce((acc, it) => {
+                const n = typeof it.numericAmount === 'number' ? it.numericAmount : (parseRomanianNumber(it.amount) || 0);
+                return acc + n;
+            }, 0);
+
+            document.getElementById('hero-service-amount').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('hero-service-pct').textContent = `${chart.actualServicePercentage || 0}% din total`;
+            document.getElementById('hero-taxes-amount').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('hero-taxes-pct').textContent = `${chart.taxesAndFeesPercentage || 0}% din total`;
+            document.getElementById('hero-lines-sum').textContent = formatLei(linesNumericSum);
+            document.getElementById('hero-lines-status').textContent = `${items.length} ${items.length === 1 ? 'linie identificată' : 'linii identificate'}`;
+
+            // Bară vizuală Consum Real vs Taxe
+            const actualPct = Math.min(100, Math.max(0, Number(chart.actualServicePercentage) || 0));
+            const taxesPct = Math.min(100, Math.max(0, Number(chart.taxesAndFeesPercentage) || 0));
+
+            const barActual = document.getElementById('bar-actual-cost');
+            const barTaxes = document.getElementById('bar-taxes-fees');
+            barActual.style.width = `${actualPct}%`;
+            barActual.textContent = actualPct >= 12 ? `${actualPct}%` : '';
+            barTaxes.style.width = `${taxesPct}%`;
+            barTaxes.textContent = taxesPct >= 12 ? `${taxesPct}%` : '';
+
+            document.getElementById('chart-service-val').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('chart-service-pct').textContent = `${actualPct}%`;
+            document.getElementById('chart-taxes-val').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('chart-taxes-pct').textContent = `${taxesPct}%`;
+
+            // Analiză consum & citire
+            const cons = data.consumptionAnalysis || {};
+            document.getElementById('res-consumption-total').textContent = cons.totalConsumption || '-';
+            document.getElementById('res-unit-price').textContent = cons.effectiveUnitPrice || '-';
+            const tariffElement = document.getElementById('res-contractual-tariff');
+            if (tariffElement) tariffElement.textContent = cons.contractualUnitTariff?.display || 'Neidentificat pe factură';
+            document.getElementById('reading-explanation-box').textContent = cons.readingExplanation || '';
+
+            const readingBadge = document.getElementById('reading-badge');
+            if (cons.isEstimated) {
+                readingBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800';
+                readingBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(cons.readingType || 'Estimare')}`;
+            } else {
+                readingBadge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800';
+                readingBadge.innerHTML = `<i class="fa-solid fa-check"></i> ${escapeHtml(cons.readingType || 'Confirmat')}`;
+            }
+
+            // Defalcare linie cu linie
+            const lineContainer = document.getElementById('res-line-items');
+            lineContainer.innerHTML = items.length ? items.map((item, idx) => {
+                const tagColors = getTagBadgeStyle(item.tag);
+                const pctStr = typeof item.percentageOfTotal === 'number' ? `${item.percentageOfTotal.toFixed(1)}%` : '';
+                return `
+                    <div class="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/40 hover:border-slate-300 transition-all">
+                        <button type="button" onclick="toggleLineItem(${idx})" class="w-full p-4 sm:px-5 flex items-center justify-between gap-4 text-left">
+                            <div class="min-w-0 flex-1">
+                                <div class="flex flex-wrap items-center gap-2 mb-1">
+                                    <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-bold ${tagColors}">${escapeHtml(item.tag || 'Element')}</span>
+                                    ${pctStr ? `<span class="text-[11px] font-semibold text-slate-400">${pctStr} din factură</span>` : ''}
+                                </div>
+                                <p class="text-sm sm:text-base font-bold text-navy-900 leading-snug">${escapeHtml(item.originalName || '')}</p>
+                            </div>
+                            <div class="flex items-center gap-3 shrink-0">
+                                <span class="text-base sm:text-lg font-extrabold text-navy-900">${escapeHtml(item.amount || '0,00 lei')}</span>
+                                <i id="chevron-${idx}" class="fa-solid fa-chevron-down text-slate-400 text-xs chevron-rotate chevron-open"></i>
+                            </div>
+                        </button>
+                        <div id="line-body-${idx}" class="px-4 sm:px-5 pb-4 pt-1 border-t border-slate-200/70 bg-white text-xs sm:text-sm text-slate-600 leading-relaxed">
+                            <span class="font-bold text-emerald-700">Pe înțelesul tău:</span> ${escapeHtml(item.plainExplanation || '')}
+                        </div>
+                    </div>
+                `;
+            }).join('') : '<p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-4">Nu au fost identificate linii de cost sigure. Verifică textul OCR înainte de a interpreta defalcarea.</p>';
+            allExpanded = true;
+
+            // Sfaturi & atenționări
+            const tips = Array.isArray(data.tipsAndAlerts) ? data.tipsAndAlerts : [];
+            const tipsContainer = document.getElementById('res-tips-list');
+            tipsContainer.innerHTML = tips.map(t => {
+                const isAlert = t.type === 'alert';
+                return `
+                    <div class="p-4 rounded-2xl border ${isAlert ? 'bg-amber-50/80 border-amber-200' : 'bg-emerald-50/70 border-emerald-200'} flex items-start gap-3">
+                        <div class="w-9 h-9 rounded-xl ${isAlert ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'} flex items-center justify-center shrink-0 mt-0.5">
+                            <i class="fa-solid ${isAlert ? 'fa-triangle-exclamation' : 'fa-piggy-bank'}"></i>
+                        </div>
+                        <div>
+                            <h4 class="text-sm font-extrabold text-navy-900">${escapeHtml(t.title || '')}</h4>
+                            <p class="text-xs sm:text-sm text-slate-700 mt-1 leading-relaxed">${escapeHtml(t.description || '')}</p>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function getTagBadgeStyle(tag) {
+            const t = (tag || '').toLowerCase();
+            if (t.includes('consum')) return 'bg-emerald-100 text-emerald-800';
+            if (t.includes('abonament')) return 'bg-blue-100 text-blue-800';
+            if (t.includes('rețea') || t.includes('retea') || t.includes('transport')) return 'bg-indigo-100 text-indigo-800';
+            if (t.includes('penalit') || t.includes('restan')) return 'bg-rose-100 text-rose-800';
+            return 'bg-slate-200 text-slate-800';
+        }
+
+        function toggleLineItem(idx) {
+            const body = document.getElementById(`line-body-${idx}`);
+            const chev = document.getElementById(`chevron-${idx}`);
+            if (!body) return;
+            body.classList.toggle('hidden');
+            if (chev) chev.classList.toggle('chevron-open');
+        }
+
+        function toggleAllLineItems() {
+            allExpanded = !allExpanded;
+            const bodies = document.querySelectorAll('[id^="line-body-"]');
+            const chevs = document.querySelectorAll('[id^="chevron-"]');
+            bodies.forEach(b => b.classList.toggle('hidden', !allExpanded));
+            chevs.forEach(c => c.classList.toggle('chevron-open', allExpanded));
+        }
+
+        // ==========================================
+        // ISTORIC LOCAL PRIVAT (fără fișiere sau OCR brut)
+        // ==========================================
+        const HISTORY_STORAGE_KEY = 'interpretatorFacturi.history.v1';
+        const HISTORY_MAX_ITEMS = 40;
+        let activeHistoryId = null;
+
+        function readInvoiceHistory() {
+            try {
+                const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+                if (!raw) return [];
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed.filter(x => x && x.id && x.data) : [];
+            } catch (error) {
+                console.warn('Istoricul local nu poate fi citit:', error);
+                return [];
+            }
+        }
+
+        function writeInvoiceHistory(items) {
+            try {
+                localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, HISTORY_MAX_ITEMS)));
+                return true;
+            } catch (error) {
+                console.warn('Istoricul local nu a putut fi salvat:', error);
+                showToast('Spațiul local este indisponibil sau plin. Exportă raportul și eliberează spațiu.', true);
+                return false;
+            }
+        }
+
+        function saveCurrentAnalysisToHistory(data, modeLabel) {
+            if (!data || typeof data !== 'object') return;
+            const items = readInvoiceHistory();
+            const id = activeHistoryId || (window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'inv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+            const record = {
+                id,
+                savedAt: new Date().toISOString(),
+                providerName: data.providerName || 'Furnizor necunoscut',
+                category: data.category || 'Factură',
+                billingPeriod: data.billingPeriod || '',
+                dueDate: data.dueDate || '',
+                totalAmount: data.totalAmount || '',
+                totalWasDetected: data.validation ? data.validation.totalWasDetected : null,
+                modeLabel: modeLabel || 'Analiză locală',
+                data
+            };
+            const next = [record, ...items.filter(item => item.id !== id)].slice(0, HISTORY_MAX_ITEMS);
+            if (writeInvoiceHistory(next)) activeHistoryId = id;
+        }
+
+        function showHistory() {
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('history-section').classList.remove('hidden');
+            renderHistoryList();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function closeHistory() {
+            document.getElementById('history-section').classList.add('hidden');
+            if (currentAnalysisData) document.getElementById('results-section').classList.remove('hidden');
+            else document.getElementById('input-section').classList.remove('hidden');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function renderHistoryList() {
+            const container = document.getElementById('history-list');
+            if (!container) return;
+            const query = (document.getElementById('history-search')?.value || '').trim().toLocaleLowerCase('ro-RO');
+            const all = readInvoiceHistory();
+            renderHistoryComparison(all);
+            const filtered = all.filter(item => [item.providerName, item.category, item.billingPeriod, item.dueDate, item.totalAmount]
+                .some(value => String(value || '').toLocaleLowerCase('ro-RO').includes(query)));
+            if (!filtered.length) {
+                container.innerHTML = '<div class="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500">' +
+                    (all.length ? 'Nu există facturi care să corespundă căutării.' : 'Nu ai încă facturi salvate. Analizează o factură pentru a crea primul raport.') + '</div>';
+            } else {
+                container.innerHTML = filtered.map(item => {
+                    const safeId = escapeHtml(item.id);
+                    const status = item.totalWasDetected === false
+                        ? '<span class="text-amber-700 bg-amber-50 px-2 py-1 rounded-lg text-[11px] font-bold">Total estimat</span>'
+                        : '<span class="text-emerald-700 bg-emerald-50 px-2 py-1 rounded-lg text-[11px] font-bold">Raport salvat</span>';
+                    return `<article class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="min-w-0"><div class="flex flex-wrap items-center gap-2"><h3 class="font-extrabold text-navy-900">${escapeHtml(item.providerName)}</h3>${status}</div>
+                        <p class="text-xs text-slate-500 mt-1">${escapeHtml(item.category)} · Perioada: ${escapeHtml(item.billingPeriod || '-')} · Scadență: ${escapeHtml(item.dueDate || '-')}</p>
+                        <p class="text-xs text-slate-400 mt-1">Salvat: ${escapeHtml(new Date(item.savedAt).toLocaleString('ro-RO'))}</p></div>
+                        <div class="flex items-center gap-2 shrink-0"><strong class="text-lg text-navy-900">${escapeHtml(item.totalAmount || '-')}</strong>
+                        <button type="button" data-history-open="${safeId}" onclick="openHistoryItem(this.dataset.historyOpen)" class="px-3 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700">Deschide</button>
+                        <button type="button" data-history-delete="${safeId}" onclick="deleteHistoryItem(this.dataset.historyDelete)" aria-label="Șterge factura" class="px-3 py-2 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100"><i class="fa-solid fa-trash-can"></i></button></div>
+                    </article>`;
+                }).join('');
+            }
+            const note = document.getElementById('history-storage-note');
+            if (note) note.textContent = `${all.length} din maximum ${HISTORY_MAX_ITEMS} rapoarte păstrate pe acest dispozitiv. Istoricul nu se sincronizează între dispozitive.`;
+        }
+
+        function parseHistoryPeriodMonth(period) {
+            const match = String(period || '').match(/(\d{2})[./-](\d{2})[./-](\d{4})/);
+            if (!match) return null;
+            const month = Number(match[2]);
+            const year = Number(match[3]);
+            if (month < 1 || month > 12 || year < 2000 || year > 2100) return null;
+            return { key: `${year}-${String(month).padStart(2, '0')}`, label: new Date(year, month - 1, 1).toLocaleDateString('ro-RO', { month: 'long', year: 'numeric' }) };
+        }
+
+        function parseHistoryMoney(value) {
+            const match = String(value || '').match(/-?\d[\d\s.,]*/);
+            if (!match) return null;
+            const parsed = parseRomanianNumber(match[0].trim());
+            return Number.isFinite(parsed) ? parsed : null;
+        }
+
+        function parseHistoryConsumption(data) {
+            const text = data?.consumptionAnalysis?.totalConsumption || '';
+            const match = String(text).match(/([\d][\d\s.,]*)\s*(kWh|mc)\b/i);
+            if (!match) return null;
+            const value = parseRomanianNumber(match[1].trim());
+            if (!Number.isFinite(value) || value <= 0) return null;
+            return { value, unit: match[2].toLowerCase() };
+        }
+
+        function renderHistoryComparison(items) {
+            const container = document.getElementById('history-comparison');
+            if (!container) return;
+            const groups = new Map();
+            items.forEach(item => {
+                const period = parseHistoryPeriodMonth(item.billingPeriod);
+                const consumption = parseHistoryConsumption(item.data);
+                const amount = parseHistoryMoney(item.totalAmount);
+                if (!period || amount === null) return;
+                const category = String(item.category || '').trim();
+                const provider = String(item.providerName || '').trim();
+                if (!provider || !category || /necunoscut|detectat din factur/i.test(provider)) return;
+                const groupKey = `${provider.toLocaleLowerCase('ro-RO')}| ${category.toLocaleLowerCase('ro-RO')}`;
+                if (!groups.has(groupKey)) groups.set(groupKey, { provider, category, months: new Map() });
+                const group = groups.get(groupKey);
+                const existing = group.months.get(period.key);
+                if (!existing || new Date(item.savedAt) > new Date(existing.savedAt)) {
+                    group.months.set(period.key, { ...period, amount, consumption, savedAt: item.savedAt });
+                }
+            });
+
+            const comparable = [...groups.values()].filter(group => group.months.size >= 2);
+            if (!comparable.length) {
+                container.innerHTML = '<div><h3 class="font-extrabold text-navy-900"><i class="fa-solid fa-chart-line text-emerald-600 mr-2"></i>Comparație lunară</h3><p class="text-sm text-slate-500 mt-2">Comparațiile apar după ce ai cel puțin două facturi cu perioade recunoscute pentru același furnizor și aceeași categorie. Pentru consum, factura trebuie să conțină o valoare numerică în kWh sau mc.</p></div>';
+                return;
+            }
+
+            const money = value => value.toLocaleString('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' lei';
+            container.innerHTML = '<div><h3 class="font-extrabold text-navy-900"><i class="fa-solid fa-chart-line text-emerald-600 mr-2"></i>Comparație lunară</h3><p class="text-xs text-slate-500 mt-1">Se compară doar luni diferite pentru același furnizor și aceeași categorie. Valorile sunt preluate din rapoartele salvate.</p></div>' +
+                comparable.map(group => {
+                    const months = [...group.months.values()].sort((a, b) => a.key.localeCompare(b.key));
+                    const rows = months.map((month, index) => {
+                        const previous = index > 0 ? months[index - 1] : null;
+                        const delta = previous ? month.amount - previous.amount : null;
+                        const deltaText = delta === null ? '—' : `${delta > 0 ? '+' : ''}${money(delta)}`;
+                        const deltaClass = delta === null ? 'text-slate-400' : delta > 0 ? 'text-rose-600' : delta < 0 ? 'text-emerald-700' : 'text-slate-500';
+                        const consumptionText = month.consumption ? `${month.consumption.value.toLocaleString('ro-RO')} ${month.consumption.unit}` : '—';
+                        const previousConsumption = previous?.consumption && month.consumption && previous.consumption.unit === month.consumption.unit
+                            ? month.consumption.value - previous.consumption.value : null;
+                        const consumptionDelta = previousConsumption === null ? '—' : `${previousConsumption > 0 ? '+' : ''}${previousConsumption.toLocaleString('ro-RO')} ${month.consumption.unit}`;
+                        return `<tr class="border-t border-slate-100"><td class="py-2 pr-3 capitalize">${escapeHtml(month.label)}</td><td class="py-2 pr-3 text-right font-semibold">${money(month.amount)}</td><td class="py-2 pr-3 text-right ${deltaClass}">${deltaText}</td><td class="py-2 pr-3 text-right">${consumptionText}</td><td class="py-2 text-right text-slate-500">${consumptionDelta}</td></tr>`;
+                    }).join('');
+                    return `<div class="border border-slate-200 rounded-xl p-3"><div class="font-bold text-sm text-navy-900">${escapeHtml(group.provider)} <span class="font-normal text-slate-500">· ${escapeHtml(group.category)}</span></div><div class="overflow-x-auto mt-2"><table class="w-full text-xs min-w-[560px]"><thead><tr class="text-slate-500"><th class="text-left py-2 pr-3">Luna</th><th class="text-right py-2 pr-3">Total</th><th class="text-right py-2 pr-3">Diferență total</th><th class="text-right py-2 pr-3">Consum</th><th class="text-right py-2">Diferență consum</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+                }).join('');
+        }
+
+        function openHistoryItem(id) {
+            const item = readInvoiceHistory().find(entry => entry.id === id);
+            if (!item) { showToast('Raportul nu mai există în istoric.', true); renderHistoryList(); return; }
+            activeHistoryId = item.id;
+            document.getElementById('history-section').classList.add('hidden');
+            lastExtractedRawText = '';
+            renderDashboard(item.data, item.modeLabel || 'Raport din istoric', '');
+        }
+
+        function deleteHistoryItem(id) {
+            const items = readInvoiceHistory();
+            if (!items.some(item => item.id === id)) return;
+            if (!confirm('Ștergi definitiv acest raport din istoricul local?')) return;
+            writeInvoiceHistory(items.filter(item => item.id !== id));
+            if (activeHistoryId === id) activeHistoryId = null;
+            renderHistoryList();
+        }
+
+        function clearHistory() {
+            const items = readInvoiceHistory();
+            if (!items.length) { showToast('Istoricul este deja gol.'); return; }
+            if (!confirm('Ștergi toate rapoartele salvate în acest browser? Acțiunea nu poate fi anulată.')) return;
+            try {
+                localStorage.removeItem(HISTORY_STORAGE_KEY);
+                activeHistoryId = null;
+                renderHistoryList();
+                showToast('Istoricul local a fost șters.');
+            } catch (error) {
+                showToast('Nu s-a putut șterge istoricul local.', true);
+            }
+        }
+
+        function resetApp() {
+            stopLoadingAnimation();
+            activeHistoryId = null;
+            document.getElementById('history-section')?.classList.add('hidden');
+            clearFile();
+            lastExtractedRawText = '';
+            currentAnalysisData = null;
+            currentAnalysisModeLabel = '';
+            const editor = document.getElementById('extracted-text-editor');
+            if (editor) editor.value = '';
+            hideNotification();
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('input-section').classList.remove('hidden');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function showNotification(title, message, type = 'error', showDemoAction = false) {
+            const banner = document.getElementById('notification-banner');
+            const icon = document.getElementById('notification-icon');
+            const titleEl = document.getElementById('notification-title');
+            const msgEl = document.getElementById('notification-message');
+            const actionsEl = document.getElementById('notification-actions');
+
+            titleEl.textContent = title;
+            msgEl.textContent = message;
+
+            if (type === 'error') {
+                banner.className = 'mb-6 rounded-2xl p-4 border bg-rose-50 border-rose-200 text-rose-900 flex items-start gap-3 fade-in';
+                icon.className = 'fa-solid fa-circle-exclamation mt-0.5 text-lg text-rose-600';
+            } else {
+                banner.className = 'mb-6 rounded-2xl p-4 border bg-amber-50 border-amber-200 text-amber-900 flex items-start gap-3 fade-in';
+                icon.className = 'fa-solid fa-circle-info mt-0.5 text-lg text-amber-600';
+            }
+
+            if (showDemoAction) {
+                actionsEl.classList.remove('hidden');
+            } else {
+                actionsEl.classList.add('hidden');
+            }
+
+            banner.classList.remove('hidden');
+        }
+
+        function hideNotification() {
+            const banner = document.getElementById('notification-banner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        function runFallbackDemoFromError() {
+            hideNotification();
+            loadSampleBill('electric');
+        }
+
+        function escapeHtml(unsafe) {
+            return String(unsafe)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        // ==========================================
+        // 7. FUNCȚIONALITĂȚI DE EXPORT (PDF, CSV/EXCEL, JSON, CLIPBOARD)
+        // ==========================================
+        function showToast(message, isError = false) {
+            const toast = document.getElementById('toast-notification');
+            const msgEl = document.getElementById('toast-message');
+            const iconEl = document.getElementById('toast-icon');
+
+            if (!toast || !msgEl || !iconEl) return;
+
+            msgEl.textContent = message;
+            iconEl.className = isError
+                ? 'fa-solid fa-circle-exclamation text-rose-400'
+                : 'fa-solid fa-circle-check text-emerald-400';
+
+            toast.classList.remove('hidden');
+            if (toastTimeout) clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 3500);
+        }
+
+        function getSanitizedExportFilename(extension) {
+            const provider = (currentAnalysisData?.providerName || 'factura')
+                .toLowerCase()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'factura';
+            const dateStr = new Date().toISOString().slice(0, 10);
+            return `interpretare-${provider}-${dateStr}.${extension}`;
+        }
+
+        function triggerFileDownload(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        function exportAsPdfPrint() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const cons = d.consumptionAnalysis || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+            const tips = Array.isArray(d.tipsAndAlerts) ? d.tipsAndAlerts : [];
+
+            const itemsRowsHtml = items.map(it => `
+                <tr>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">
+                        ${escapeHtml(it.originalName || '')}
+                        <div style="font-size:11px;font-weight:400;color:#475569;margin-top:3px;">${escapeHtml(it.plainExplanation || '')}</div>
+                    </td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155;white-space:nowrap;">${escapeHtml(it.tag || '-')}</td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:12px;color:#475569;">${typeof it.percentageOfTotal === 'number' ? it.percentageOfTotal.toFixed(1) + '%' : '-'}</td>
+                    <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;white-space:nowrap;">${escapeHtml(it.amount || '0,00 lei')}</td>
+                </tr>
+            `).join('');
+
+            const tipsHtml = tips.map(t => `
+                <li style="margin-bottom:8px;">
+                    <strong>${escapeHtml(t.title || '')}:</strong> ${escapeHtml(t.description || '')}
+                </li>
+            `).join('');
+
+            const printWindow = window.open('', '_blank', 'width=900,height=750');
+            if (!printWindow) {
+                allExpanded = false;
+                toggleAllLineItems();
+                window.print();
+                showToast('S-a deschis dialogul de printare / salvare PDF.');
+                return;
+            }
+
+            const htmlReport = `<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <title>Raport Interpretare Factură - ${escapeHtml(d.providerName || '')}</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 28px; line-height: 1.5; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 20px; }
+        .badge { display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+        .total-box { background: #0f172a; color: #ffffff; padding: 14px 20px; border-radius: 12px; text-align: right; }
+        .total-box .amount { font-size: 24px; font-weight: 800; color: #34d399; }
+        .summary-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 14px 16px; margin-bottom: 18px; }
+        .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+        .stat { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; }
+        .stat-label { font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: 700; }
+        .stat-val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; margin-bottom: 20px; }
+        th { background: #f1f5f9; text-align: left; padding: 9px 8px; font-size: 12px; text-transform: uppercase; color: #334155; border-bottom: 2px solid #cbd5e1; }
+        .footer { font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 10px; margin-top: 20px; }
+        @media print { body { margin: 12px; } }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <span class="badge">${escapeHtml(d.category || 'Factură')}</span>
+            <h1 style="margin:8px 0 4px 0;font-size:22px;">${escapeHtml(d.providerName || 'Furnizor')}</h1>
+            <div style="font-size:13px;color:#475569;">Perioada: <strong>${escapeHtml(d.billingPeriod || '-')}</strong> | Scadență: <strong>${escapeHtml(d.dueDate || '-')}</strong></div>
+        </div>
+        <div class="total-box">
+            <div style="font-size:11px;text-transform:uppercase;color:#cbd5e1;">Total de plată</div>
+            <div class="amount">${escapeHtml(d.totalAmount || '0,00 lei')}</div>
+        </div>
+    </div>
+
+    <div class="summary-box">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;color:#059669;margin-bottom:4px;">Explicație pe scurt (TL;DR)</div>
+        <div style="font-size:14px;">${escapeHtml(d.tldrSummary || '')}</div>
+    </div>
+
+    <div class="grid">
+        <div class="stat">
+            <div class="stat-label">Consum / Serviciu Real</div>
+            <div class="stat-val">${escapeHtml(chart.actualServiceAmount || '-')} (${chart.actualServicePercentage || 0}%)</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Taxe, TVA & Rețea</div>
+            <div class="stat-val">${escapeHtml(chart.taxesAndFeesAmount || '-')} (${chart.taxesAndFeesPercentage || 0}%)</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Consum & Tip Citire</div>
+            <div class="stat-val">${escapeHtml(cons.totalConsumption || '-')} • ${escapeHtml(cons.readingType || '-')}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Cost final mediu</div>
+            <div class="stat-val">${escapeHtml(cons.effectiveUnitPrice || '-')}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Tarif unitar identificat pe factură</div>
+            <div class="stat-val">${escapeHtml(cons.contractualUnitTariff?.display || 'Neidentificat')}</div>
+        </div>
+    </div>
+
+    <h2 style="font-size:16px;margin-bottom:6px;">Defalcare Linie cu Linie</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>Element Factură & Explicație</th>
+                <th>Categorie</th>
+                <th style="text-align:right;">Pondere</th>
+                <th style="text-align:right;">Sumă</th>
+            </tr>
+        </thead>
+        <tbody>
+            ${itemsRowsHtml}
+        </tbody>
+    </table>
+
+    ${tips.length > 0 ? `<h2 style="font-size:16px;margin-bottom:6px;">Sfaturi & Atenționări</h2><ul style="font-size:13px;padding-left:18px;">${tipsHtml}</ul>` : ''}
+
+    <div class="footer">
+        Generat cu Interpretator Facturi • Mod analiză: ${escapeHtml(currentAnalysisModeLabel || 'Standard')} • Data exportului: ${new Date().toLocaleDateString('ro-RO')}
+    </div>
+    <script>
+        window.onload = function() {
+            setTimeout(function() { window.print(); }, 250);
+        };
+    <\/script>
+</body>
+</html>`;
+
+            printWindow.document.open();
+            printWindow.document.write(htmlReport);
+            printWindow.document.close();
+            showToast('Raportul PDF a fost pregătit pentru salvare / printare!');
+        }
+
+        function exportAsCsv() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const cons = d.consumptionAnalysis || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+
+            const escCsv = (val) => {
+                let str = String(val ?? '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""');
+                // Prevenim formula injection la deschiderea CSV-ului în Excel/LibreOffice.
+                if (/^[\s\u0000-\u001f]*[=+@\-]/.test(str)) str = "'" + str;
+                return `"${str}"`;
+            };
+
+            const rows = [
+                ['RAPORT INTERPRETARE FACTURĂ', ''],
+                ['Furnizor', d.providerName || ''],
+                ['Categorie', d.category || ''],
+                ['Perioadă facturată', d.billingPeriod || ''],
+                ['Data scadentă', d.dueDate || ''],
+                ['Total de plată', d.totalAmount || ''],
+                ['Consum facturat', cons.totalConsumption || ''],
+                ['Cost final mediu', cons.effectiveUnitPrice || ''],
+                ['Tarif unitar identificat pe factură', cons.contractualUnitTariff?.display || 'Neidentificat'],
+                ['Tip citire', cons.readingType || ''],
+                ['Consum / Serviciu real', `${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`],
+                ['Taxe, TVA și rețea', `${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`],
+                ['Rezumat pe scurt', d.tldrSummary || ''],
+                [],
+                ['Element Factură', 'Categorie', 'Sumă', 'Pondere (%)', 'Explicație pe înțelesul tuturor']
+            ];
+
+            items.forEach(it => {
+                rows.push([
+                    it.originalName || '',
+                    it.tag || '',
+                    it.amount || '',
+                    typeof it.percentageOfTotal === 'number' ? it.percentageOfTotal.toFixed(1).replace('.', ',') + '%' : '',
+                    it.plainExplanation || ''
+                ]);
+            });
+
+            rows.push([]);
+            rows.push(['TOTAL DE PLATĂ', '', d.totalAmount || '', '100%', '']);
+
+            const csvContent = '\uFEFF' + rows.map(r => r.map(escCsv).join(';')).join('\r\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            triggerFileDownload(blob, getSanitizedExportFilename('csv'));
+            showToast('Fișierul Excel (.CSV) a fost descărcat!');
+        }
+
+        function exportAsJson() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de exportat.', true);
+                return;
+            }
+
+            const exportPayload = {
+                exportedAt: new Date().toISOString(),
+                analysisMode: currentAnalysisModeLabel,
+                invoiceAnalysis: currentAnalysisData,
+                extractedText: lastExtractedRawText || undefined
+            };
+
+            const jsonStr = JSON.stringify(exportPayload, null, 2);
+            const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+            triggerFileDownload(blob, getSanitizedExportFilename('json'));
+            showToast('Datele JSON au fost descărcate!');
+        }
+
+        function copySummaryToClipboard() {
+            if (!currentAnalysisData) {
+                showToast('Nu există o analiză activă de copiat.', true);
+                return;
+            }
+
+            const d = currentAnalysisData;
+            const chart = d.costBreakdownChart || {};
+            const items = Array.isArray(d.lineItems) ? d.lineItems : [];
+
+            const linesText = items
+                .map(it => `• ${it.originalName}: ${it.amount} (${it.tag})`)
+                .join('\n');
+
+            const summaryText = [
+                `📄 *REZUMAT FACTURĂ — ${d.providerName || 'Furnizor'}* (${d.category || 'Utilități'})`,
+                `💰 *Total de plată:* ${d.totalAmount || '-'}`,
+                `📅 *Scadență:* ${d.dueDate || '-'} | *Perioadă:* ${d.billingPeriod || '-'}`,
+                ``,
+                `💡 *Pe scurt:* ${d.tldrSummary || ''}`,
+                ``,
+                `📊 *Structură costuri:*`,
+                `- Consum / Serviciu real: ${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`,
+                `- Taxe, TVA & Rețea: ${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`,
+                ``,
+                `📋 *Defalcare pe linii:*`,
+                linesText
+            ].join('\n');
+
+            const tempTextarea = document.createElement('textarea');
+            tempTextarea.value = summaryText;
+            tempTextarea.style.position = 'fixed';
+            tempTextarea.style.left = '-9999px';
+            document.body.appendChild(tempTextarea);
+            tempTextarea.select();
+
+            try {
+                const ok = document.execCommand('copy');
+                if (ok) {
+                    showToast('Rezumatul a fost copiat! Îl poți lipi direct în WhatsApp sau Email.');
+                } else {
+                    throw new Error('execCommand failed');
+                }
+            } catch (_) {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(summaryText)
+                        .then(() => showToast('Rezumatul a fost copiat în clipboard!'))
+                        .catch(() => showToast('Nu s-a putut copia automat textul.', true));
+                } else {
+                    showToast('Nu s-a putut copia automat textul.', true);
+                }
+            } finally {
+                document.body.removeChild(tempTextarea);
+            }
+        }
+    </script>
+</body>
+</html>
+, 'i'));
             if (!labelMatch) return null;
             const label = labelMatch[1].toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '');
             const costLabel = /\\b(?:energie|consum|furnizare|distributie|retea|transport|servicii|tarif|tarife|abonament|taxe?|tva|acciza|certificate verzi|cogenerare|penalitati|dobanda|regularizare|ajustare|contributie|chirie|echipament|internet|telefonie|gaze|electricitate|canalizare|apa)\\b/i;
