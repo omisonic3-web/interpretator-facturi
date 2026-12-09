@@ -1313,44 +1313,47 @@ TOTAL DE PLATĂ: 118,40 lei`
             const lines = sourceText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
             const fullLower = sourceText.toLocaleLowerCase('ro-RO');
 
-            // Detectăm întâi gazele: facturile de gaze conțin frecvent kWh după conversia mc -> kWh.
+            // Identificăm categoria după serviciul facturat, nu doar după numele companiei.
+            // Gazele pot fi exprimate în kWh, de aceea verificăm mai întâi indiciile specifice gazelor.
+            const normalizedText = sourceText.toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '');
             let category = 'Utilități / Servicii';
-            if (/gaze naturale|consum măsurat|putere calorifică|pcs\s*[:=]|engie|distrigaz|transgaz/i.test(sourceText)) {
+            if (/gaze naturale|furnizare gaze|consum gaze|putere calorifica|\\bpcs\\b|transgaz|distrigaz|mc\\s*(?:de\\s*)?gaze/i.test(normalizedText)) {
                 category = 'Gaze Naturale';
-            } else if (/internet|fiberlink|telefonie|mobil|digi|orange|vodafone|telekom/i.test(fullLower)) {
-                category = 'Internet & Telefonie';
-            } else if (/apă\s*&?\s*canalizare|apa canal|canalizare|metri cubi apă|compania de apă/i.test(fullLower)) {
+            } else if (/apa potabila|alimentare cu apa|apa si canalizare|apa & canalizare|canalizare|metri cubi apa|compania de apa|\\bmc\\s+apa\\b/i.test(normalizedText)) {
                 category = 'Apă & Canalizare';
-            } else if (/energie electrică|energie electrica|hidroelectrica|electricitate|energie activă|energie activa|\bkwh\b|\bppc\b|electrica furnizare|cez|premier energy/i.test(fullLower)) {
+            } else if (/internet|fiberlink|telefonie|telefon mobil|servicii mobile|date mobile|digi|rcs\\s*&\\s*rds|orange|vodafone|telekom/i.test(normalizedText)) {
+                category = 'Internet & Telefonie';
+            } else if (/energie electrica|electricitate|energie activa|hidroelectrica|\\bkwh\\b|ppc\\s*energie|electrica furnizare|cez|premier energy/i.test(normalizedText)) {
                 category = 'Energie Electrică';
             }
 
+            // Dacă factura indică explicit emitentul, această informație are prioritate
+            // față de nume de companii menționate incidental în text.
             let providerName = 'Furnizor Detectat din Factură';
+            const explicitProviderLine = lines.find(line => /^\\s*(?:denumire\\s+)?(?:furnizor|emitent)\\s*[:|-]\\s*\\S/i.test(line));
+            if (explicitProviderLine) {
+                const candidate = explicitProviderLine.replace(/^\\s*(?:denumire\\s+)?(?:furnizor|emitent)\\s*[:|-]\\s*/i, '').trim();
+                if (candidate.length >= 3) providerName = candidate.slice(0, 60);
+            }
+
             const knownProviders = [
                 { pattern: /hidroelectrica/i, name: 'Hidroelectrica S.A.' },
-                { pattern: /ppc\s*energie|enel/i, name: 'PPC Energie (fost Enel)' },
-                { pattern: /electrica\s*furnizare/i, name: 'Electrica Furnizare S.A.' },
-                { pattern: /e\.?\s*on/i, name: 'E.ON Energie România' },
+                { pattern: /ppc\\s*energie|enel/i, name: 'PPC Energie (fost Enel)' },
+                { pattern: /electrica\\s*furnizare/i, name: 'Electrica Furnizare S.A.' },
+                { pattern: /e\\.?\\s*on/i, name: 'E.ON Energie România' },
                 { pattern: /engie/i, name: 'Engie România S.A.' },
-                { pattern: /digi|rcs\s*&\s*rds/i, name: 'Digi România S.A.' },
+                { pattern: /digi|rcs\\s*&\\s*rds/i, name: 'Digi România S.A.' },
                 { pattern: /orange/i, name: 'Orange România' },
                 { pattern: /vodafone/i, name: 'Vodafone România' },
                 { pattern: /telekom/i, name: 'Telekom Romania' },
-                { pattern: /premier\s*energy/i, name: 'Premier Energy' }
+                { pattern: /premier\\s*energy/i, name: 'Premier Energy' }
             ];
-            for (const provider of knownProviders) {
-                if (provider.pattern.test(sourceText)) { providerName = provider.name; break; }
-            }
-            if (providerName === 'Furnizor Detectat din Factură') {
-                // Un rând explicit „Furnizor/Emitent” are prioritate față de orice denumire S.A./S.R.L.
-                const explicitProviderLine = lines.find(line => /^\s*(?:denumire\s+)?(?:furnizor|emitent)\s*[:|-]\s*\S/i.test(line));
-                if (explicitProviderLine) {
-                    const candidate = explicitProviderLine.replace(/^\s*(?:denumire\s+)?(?:furnizor|emitent)\s*[:|-]\s*/i, '').trim();
-                    if (candidate.length >= 3) providerName = candidate.slice(0, 60);
-                } else {
-                    const providerLine = lines.find(line => /s\.a\.|s\.r\.l\./i.test(line) && !/client|consumator|titular/i.test(line));
-                    if (providerLine) providerName = providerLine.trim().slice(0, 60);
-                }
+            const knownProvider = knownProviders.find(provider => provider.pattern.test(providerName) || (providerName === 'Furnizor Detectat din Factură' && provider.pattern.test(sourceText)));
+            if (knownProvider) {
+                providerName = knownProvider.name;
+            } else if (providerName === 'Furnizor Detectat din Factură') {
+                const providerLine = lines.find(line => /s\\.a\\.|s\\.r\\.l\\./i.test(line) && !/client|consumator|titular/i.test(line));
+                if (providerLine) providerName = providerLine.trim().slice(0, 60);
             }
 
             const parseInvoiceDateToken = token => {
