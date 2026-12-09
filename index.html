@@ -1388,11 +1388,15 @@ TOTAL DE PLATĂ: 118,40 lei`
             // Valoarea totală se ia numai dintr-un rând explicit de total, nu dintr-un subtotal.
             let totalValue = null;
             let totalSourceLine = '';
+            let totalPriority = 0;
             for (const line of lines) {
+                const priority = getInvoiceTotalPriority(line);
+                if (priority < totalPriority) continue;
                 const amount = extractExplicitInvoiceTotal(line);
-                if (amount !== null) {
+                if (amount !== null && priority > 0) {
                     totalValue = amount;
                     totalSourceLine = line;
+                    totalPriority = priority;
                 }
             }
 
@@ -1565,10 +1569,18 @@ TOTAL DE PLATĂ: 118,40 lei`
             return parseRomanianNumber(labelMatch[2]);
         }
 
-        function extractExplicitInvoiceTotal(line) {
+        function getInvoiceTotalPriority(line) {
             const normalized = String(line || '').toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-            const isTotalLabel = /\b(?:total(?:ul)?\s*(?:general|de plata|de achitat|factura|facturii|curent[a]?|final)?|suma\s+de\s+plata|valoare\s+totala\s+de\s+plata)\b/i.test(normalized);
-            if (!isTotalLabel || /total\s+(?:consum|kwh|mc|energie|cantitate)/i.test(normalized)) return null;
+            // Excludem baze, subtotaluri și totaluri parțiale pe componente.
+            if (/\b(?:subtotal|sub-total|baza\s+(?:de\s+)?impozabil[ăa]?|valoare\s+fara\s+tva|total\s+(?:tva|energie|consum|kwh|mc|cantitate|servicii|taxe))\b/i.test(normalized)) return 0;
+            if (/\b(?:suma\s+de\s+plata|valoare\s+totala\s+de\s+plata|total\s+de\s+(?:plata|achitat)|totalul\s+de\s+(?:plata|achitat))\b/i.test(normalized)) return 3;
+            if (/\btotal(?:ul)?\s+(?:factura|facturii|general|final)\b/i.test(normalized)) return 2;
+            if (/^\s*total(?:ul)?\s*[:=]/i.test(normalized)) return 1;
+            return 0;
+        }
+
+        function extractExplicitInvoiceTotal(line) {
+            if (!getInvoiceTotalPriority(line)) return null;
             const amounts = extractAmountsFromLine(line);
             if (amounts.length) return amounts[amounts.length - 1];
             return extractTrailingInvoiceAmount(line);
