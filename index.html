@@ -1332,9 +1332,11 @@ TOTAL DE PLATĂ: 118,40 lei`
             }
 
             const sumOfLines = roundMoney(extractedItems.reduce((sum, item) => sum + item.numericAmount, 0));
+            // Nu confundăm un total calculat din linii cu un total confirmat pe document.
+            const totalWasDetected = totalValue !== null;
             // Păstrăm valorile explicite inclusiv pentru stornări/regularizări negative.
-            // Estimăm din linii numai când totalul lipsește complet.
-            if (totalValue === null) totalValue = sumOfLines;
+            // Dacă totalul lipsește, îl estimăm pentru afișare, dar îl marcăm ca neverificat.
+            if (!totalWasDetected) totalValue = sumOfLines;
 
             let actualServiceSum = 0;
             let taxesAndFeesSum = 0;
@@ -1400,12 +1402,18 @@ TOTAL DE PLATĂ: 118,40 lei`
 
             const reconciliationDifference = roundMoney(totalValue - sumOfLines);
             const hasLineItems = extractedItems.length > 0;
-            const reconciliationOk = hasLineItems && Math.abs(reconciliationDifference) <= 0.02;
+            const reconciliationOk = hasLineItems && totalWasDetected && Math.abs(reconciliationDifference) <= 0.02;
             const tips = [];
             if (isEstimated) tips.push({ type: 'alert', title: 'Consum estimat detectat', description: 'Verifică indexul și transmite autocitirea în intervalul indicat de furnizor.' });
-            if (!hasLineItems) tips.push({ type: 'alert', title: 'Detaliile financiare nu au fost identificate', description: 'A fost detectat totalul, dar nu și suficiente linii de cost pentru o defalcare sigură. Verifică textul OCR.' });
-            else if (!reconciliationOk) tips.push({ type: 'alert', title: 'Totalul nu se reconciliază cu liniile extrase', description: `Diferență între totalul facturii și suma liniilor detectate: ${formatLei(Math.abs(reconciliationDifference))}. Verifică rândurile OCR; defalcarea poate fi incompletă.` });
-            else tips.push({ type: 'tip', title: 'Total verificat prin însumarea liniilor', description: 'Suma liniilor extrase corespunde totalului facturii, cu o toleranță de 0,02 lei.' });
+            if (!hasLineItems) {
+                tips.push({ type: 'alert', title: 'Detaliile financiare nu au fost identificate', description: totalWasDetected ? 'A fost detectat totalul, dar nu și suficiente linii de cost pentru o defalcare sigură. Verifică textul OCR.' : 'Nu au fost identificate nici totalul explicit, nici suficiente linii de cost. Verifică textul OCR și completează manual valorile.' });
+            } else if (!totalWasDetected) {
+                tips.push({ type: 'alert', title: 'Total estimat, nu verificat', description: 'Nu a fost identificat un rând explicit cu totalul de plată. Valoarea afișată este calculată din liniile recunoscute și trebuie verificată pe factura originală.' });
+            } else if (!reconciliationOk) {
+                tips.push({ type: 'alert', title: 'Totalul nu se reconciliază cu liniile extrase', description: `Diferență între totalul facturii și suma liniilor detectate: ${formatLei(Math.abs(reconciliationDifference))}. Verifică rândurile OCR; defalcarea poate fi incompletă.` });
+            } else {
+                tips.push({ type: 'tip', title: 'Total verificat prin însumarea liniilor', description: 'Suma liniilor extrase corespunde totalului explicit al facturii, cu o toleranță de 0,02 lei.' });
+            }
             tips.push({ type: 'tip', title: 'Salvează raportul pentru evidență', description: 'Poți exporta raportul după ce verifici valorile extrase din document.' });
 
             return {
@@ -1414,7 +1422,7 @@ TOTAL DE PLATĂ: 118,40 lei`
                 billingPeriod,
                 totalAmount: formatLei(totalValue),
                 dueDate,
-                tldrSummary: `Factura emisă de ${providerName} are un total de plată de ${formatLei(totalValue)} (scadență: ${dueDate}). Au fost identificate ${extractedItems.length} linii de cost: ${formatLei(actualServiceSum)} (${actualPct}%) serviciu/consum și ${formatLei(taxesAndFeesSum)} (${taxesPct}%) taxe și alte costuri.${hasLineItems && !reconciliationOk ? ` Atenție: diferență de reconciliere ${formatLei(Math.abs(reconciliationDifference))}.` : ''}`,
+                tldrSummary: `Factura emisă de ${providerName} are ${totalWasDetected ? 'un total de plată identificat' : 'un total estimat din liniile extrase (neconfirmat pe document)'} de ${formatLei(totalValue)} (scadență: ${dueDate}). Au fost identificate ${extractedItems.length} linii de cost: ${formatLei(actualServiceSum)} (${actualPct}%) serviciu/consum și ${formatLei(taxesAndFeesSum)} (${taxesPct}%) taxe și alte costuri.${hasLineItems && totalWasDetected && !reconciliationOk ? ` Atenție: diferență de reconciliere ${formatLei(Math.abs(reconciliationDifference))}.` : ''}`,
                 consumptionAnalysis: { totalConsumption, effectiveUnitPrice, readingType, isEstimated, readingExplanation },
                 costBreakdownChart: {
                     actualServiceAmount: formatLei(actualServiceSum),
@@ -1426,6 +1434,8 @@ TOTAL DE PLATĂ: 118,40 lei`
                 validation: {
                     sumOfLines: formatLei(sumOfLines),
                     reconciliationDifference: formatLei(reconciliationDifference),
+                    totalWasDetected,
+                    totalEstimated: !totalWasDetected,
                     reconciliationOk,
                     hasLineItems
                 },
