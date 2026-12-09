@@ -1511,7 +1511,7 @@ TOTAL DE PLATĂ: 118,40 lei`
             } else if (!reconciliationOk) {
                 tips.push({ type: 'alert', title: 'Totalul nu se reconciliază cu liniile extrase', description: `Diferență între totalul facturii și suma liniilor detectate: ${formatLei(Math.abs(reconciliationDifference))}. Verifică rândurile OCR; defalcarea poate fi incompletă.` });
             } else {
-                tips.push({ type: 'tip', title: 'Total verificat prin însumarea liniilor', description: 'Suma liniilor extrase corespunde totalului explicit al facturii, cu o toleranță de 0,02 lei.' });
+                tips.push({ type: 'tip', title: 'Potrivire aritmetică între linii și total', description: 'Suma liniilor extrase este egală cu totalul explicit identificat pe factură, cu o toleranță de 0,02 lei. Verifică totuși documentul original: potrivirea nu garantează că OCR-ul a identificat fiecare poziție corect.' });
             }
             tips.push({ type: 'tip', title: 'Salvează raportul pentru evidență', description: 'Poți exporta raportul după ce verifici valorile extrase din document.' });
 
