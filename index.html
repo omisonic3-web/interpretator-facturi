@@ -1192,6 +1192,23 @@ TOTAL DE PLATĂ: 118,40 lei`
             return Number.isFinite(val) ? val : null;
         }
 
+        function parseRomanianQuantity(value) {
+            if (value === null || value === undefined) return null;
+            let clean = String(value).trim().replace(/\s+/g, '');
+            clean = clean.replace(/(?:kwh|kw|mc|m3)\b/gi, '');
+            if (!clean || !/^[+-]?[\d.,]+$/.test(clean)) return null;
+
+            // Virgula este separatorul zecimal uzual în România.
+            if (clean.includes(',')) {
+                clean = clean.replace(/\./g, '').replace(',', '.');
+            } else if (/^[+-]?\d{1,3}(?:\.\d{3})+$/.test(clean)) {
+                // Grupare de mii fără zecimale: 1.234 -> 1234.
+                clean = clean.replace(/\./g, '');
+            }
+            const parsed = Number(clean);
+            return Number.isFinite(parsed) ? parsed : null;
+        }
+
         function formatLei(num) {
             if (!Number.isFinite(num)) return '0,00 lei';
             return num.toLocaleString('ro-RO', {
@@ -1402,7 +1419,7 @@ TOTAL DE PLATĂ: 118,40 lei`
                     if (!patterns.test(line)) continue;
                     const match = line.match(new RegExp(`([0-9][0-9.,\\s]*)\\s*${unitPattern}`, 'i'));
                     if (match) {
-                        const value = parseRomanianNumber(match[1].trim());
+                        const value = parseRomanianQuantity(match[1].trim());
                         if (value !== null && value > 0) return { raw: match[1].trim(), value };
                     }
                 }
@@ -1413,12 +1430,12 @@ TOTAL DE PLATĂ: 118,40 lei`
             if (!kwhQuantity && category === 'Energie Electrică') {
                 const line = lines.find(value => /kwh/i.test(value) && !technicalRows.test(value) && !/index/i.test(value));
                 const match = line && line.match(/([0-9][0-9.,\s]*)\s*kwh/i);
-                if (match) { const value = parseRomanianNumber(match[1].trim()); if (value > 0) kwhQuantity = { raw: match[1].trim(), value }; }
+                if (match) { const value = parseRomanianQuantity(match[1].trim()); if (value !== null && value > 0) kwhQuantity = { raw: match[1].trim(), value }; }
             }
             if (!mcQuantity && category === 'Gaze Naturale') {
                 const line = lines.find(value => /mc\b/i.test(value) && /consum/i.test(value) && !/pcs/i.test(value));
                 const match = line && line.match(/([0-9][0-9.,\s]*)\s*mc\b/i);
-                if (match) { const value = parseRomanianNumber(match[1].trim()); if (value > 0) mcQuantity = { raw: match[1].trim(), value }; }
+                if (match) { const value = parseRomanianQuantity(match[1].trim()); if (value !== null && value > 0) mcQuantity = { raw: match[1].trim(), value }; }
             }
 
             let totalConsumption = 'Conform abonament / factură';
