@@ -200,20 +200,15 @@
 
             <!-- Card Principal de Input -->
             <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden max-w-3xl mx-auto">
-                <!-- Selector Mod de Analiză -->
-                <div class="px-6 sm:px-8 pt-5 pb-4 bg-slate-50/90 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <!-- Motor unic de interpretare local -->
+                <div class="px-6 sm:px-8 py-4 bg-slate-50/90 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
-                        <span class="text-xs font-extrabold uppercase tracking-wider text-navy-900 block">Mod de interpretare</span>
-                        <span id="mode-helper-text" class="text-xs text-slate-500">Rulează 100% local în browser (Tesseract OCR + Reguli RO), fără AI și fără trimitere de poze la server.</span>
+                        <span class="text-xs font-extrabold uppercase tracking-wider text-navy-900 block">Motor de interpretare</span>
+                        <span class="text-xs text-slate-500">OCR local și reguli pentru facturi din România. Documentele sunt procesate în browser, fără AI.</span>
                     </div>
-                    <div class="inline-flex rounded-xl bg-slate-200/80 p-1 shrink-0" role="group" aria-label="Mod de interpretare">
-                        <button id="mode-local-btn" type="button" onclick="setAnalysisMode('local')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-emerald-600 text-white shadow-sm">
-                            <i class="fa-solid fa-microchip mr-1"></i> OCR Local + Reguli (Fără AI)
-                        </button>
-                        <button id="mode-ai-btn" type="button" onclick="setAnalysisMode('ai')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-700 hover:text-navy-900">
-                            <i class="fa-solid fa-sparkles mr-1"></i> AI Multimodal + Fallback OCR
-                        </button>
-                    </div>
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <i class="fa-solid fa-microchip"></i> OCR Local + Reguli RO
+                    </span>
                 </div>
 
                 <!-- Tab-uri selecție metodă -->
@@ -720,7 +715,6 @@ TOTAL DE PLATĂ: 118,40 lei`
         // 2. STARE GLOBALĂ & INIȚIALIZARE UPLOAD NATIV
         // ==========================================
         let currentTab = 'upload';
-        let analysisMode = 'local'; // Implicit 'local' (OCR Local + Reguli Fără AI)
         let uploadedFile = null;
         let loadingInterval = null;
         let lastExtractedRawText = '';
@@ -869,26 +863,6 @@ TOTAL DE PLATĂ: 118,40 lei`
         // ==========================================
         // 3. NAVIGARE TAB-URI & MODURI DE ANALIZĂ
         // ==========================================
-        function setAnalysisMode(mode) {
-            analysisMode = mode;
-            const localBtn = document.getElementById('mode-local-btn');
-            const aiBtn = document.getElementById('mode-ai-btn');
-            const helperText = document.getElementById('mode-helper-text');
-            const badge = document.getElementById('engine-status-badge');
-
-            if (mode === 'local') {
-                localBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-emerald-600 text-white shadow-sm';
-                aiBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-700 hover:text-navy-900';
-                helperText.textContent = 'Rulează 100% local în browser (Tesseract OCR + Reguli RO), fără AI și fără trimitere de poze la server.';
-                badge.innerHTML = '<i class="fa-solid fa-microchip"></i> OCR Local (Fără AI)';
-            } else {
-                aiBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-navy-900 text-white shadow-sm';
-                localBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-700 hover:text-navy-900';
-                helperText.textContent = 'Folosește Gemini Multimodal dacă este disponibil, cu fallback automat la OCR local + parser regex.';
-                badge.innerHTML = '<i class="fa-solid fa-sparkles"></i> AI Multimodal + OCR';
-            }
-        }
-
         function switchTab(tab) {
             currentTab = tab;
             hideNotification();
@@ -940,18 +914,6 @@ TOTAL DE PLATĂ: 118,40 lei`
                 lastExtractedRawText = rawText;
                 startLoadingAnimation('Analizăm textul facturii...', 'Identificăm furnizorul, sumele și taxele.');
 
-                if (analysisMode === 'ai') {
-                    try {
-                        const aiResult = await tryGeminiAnalysis({ text: rawText });
-                        if (aiResult) {
-                            renderDashboard(aiResult, 'AI Multimodal (Gemini)', rawText);
-                            return;
-                        }
-                    } catch (_) {
-                        // Fallback silențios la parser local
-                    }
-                }
-
                 setTimeout(() => {
                     const parsed = parseRomanianInvoiceLocal(rawText);
                     renderDashboard(parsed, 'Reguli Locale RO (Fără AI)', rawText);
@@ -978,22 +940,6 @@ TOTAL DE PLATĂ: 118,40 lei`
             );
 
             try {
-                if (analysisMode === 'ai') {
-                    try {
-                        const base64Data = await fileToBase64(uploadedFile);
-                        const aiResult = await tryGeminiAnalysis({
-                            base64: base64Data,
-                            mimeType: uploadedFile.type || (isPdf ? 'application/pdf' : 'image/jpeg')
-                        });
-                        if (aiResult) {
-                            renderDashboard(aiResult, 'AI Multimodal (Gemini)', '');
-                            return;
-                        }
-                    } catch (_) {
-                        // Continuăm cu OCR / PDF local
-                    }
-                }
-
                 let extractedText = '';
                 if (isPdf) {
                     extractedText = await extractTextFromPdfFile(uploadedFile);
@@ -1006,7 +952,7 @@ TOTAL DE PLATĂ: 118,40 lei`
                     document.getElementById('ocr-progress-box').classList.add('hidden');
                     showNotification(
                         'Nu s-a putut extrage suficient text',
-                        'Imaginea sau PDF-ul pare prea neclar ori protejat. Poți încerca o poză mai luminoasă, poți lipi textul manual sau poți testa modul demo.',
+                        'Imaginea sau PDF-ul pare prea neclar ori protejat. Poți încerca o poză mai luminoasă, poți lipi textul manual sau poți testa unul dintre exemplele demonstrative.',
                         'error',
                         true
                     );
@@ -1025,24 +971,11 @@ TOTAL DE PLATĂ: 118,40 lei`
                 document.getElementById('ocr-progress-box').classList.add('hidden');
                 showNotification(
                     'Eroare la citirea fișierului',
-                    `Detalii: ${err.message || 'Eroare necunoscută'}. Poți folosi tab-ul „Lipește Textul Facturii” sau modul demo.`,
+                    `Detalii: ${err.message || 'Eroare necunoscută'}. Poți folosi tab-ul „Lipește Textul Facturii” sau unul dintre exemplele demonstrative.`,
                     'error',
                     true
                 );
             }
-        }
-
-        function fileToBase64(file) {
-            return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = () => {
-                    const result = reader.result || '';
-                    const base64 = String(result).split(',')[1] || '';
-                    resolve(base64);
-                };
-                reader.onerror = reject;
-                reader.readAsDataURL(file);
-            });
         }
 
         /**
@@ -1144,103 +1077,79 @@ TOTAL DE PLATĂ: 118,40 lei`
         }
 
         /**
-         * Extragere text din PDF folosind PDF.js (cu fallback la OCR pe prima pagină dacă PDF-ul este scanat)
+         * Procesează toate paginile PDF: extragere text nativ sau OCR local pentru paginile scanate.
          */
         async function extractTextFromPdfFile(file) {
-            const arrayBuffer = await file.arrayBuffer();
-            if (window.pdfjsLib) {
-                try {
-                    const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-                    let fullText = '';
-                    const maxPages = Math.min(pdf.numPages, 5);
-                    for (let p = 1; p <= maxPages; p++) {
-                        const page = await pdf.getPage(p);
-                        const content = await page.getTextContent();
-                        // Grupăm itemii pe coordonate Y apropiate pentru a păstra rândurile intacte
-                        const linesMap = new Map();
-                        for (const item of content.items) {
-                            const y = Math.round((item.transform ? item.transform[5] : 0) / 4) * 4;
-                            if (!linesMap.has(y)) linesMap.set(y, []);
-                            linesMap.get(y).push({ x: item.transform ? item.transform[4] : 0, str: item.str });
-                        }
-                        const sortedY = Array.from(linesMap.keys()).sort((a, b) => b - a);
-                        for (const y of sortedY) {
-                            const rowItems = linesMap.get(y).sort((a, b) => a.x - b.x);
-                            fullText += rowItems.map(i => i.str).join(' ') + '\n';
-                        }
+            if (!window.pdfjsLib) throw new Error('Biblioteca PDF.js nu s-a încărcat. Verifică conexiunea și reîncarcă pagina.');
+            if (!window.Tesseract) throw new Error('Biblioteca Tesseract.js nu s-a încărcat. Verifică conexiunea și reîncarcă pagina.');
+
+            const progressBox = document.getElementById('ocr-progress-box');
+            const progressBar = document.getElementById('ocr-progress-bar');
+            const progressPct = document.getElementById('ocr-progress-percent');
+            const progressLabel = document.getElementById('ocr-progress-label');
+            const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+            const sections = [];
+            let worker = null;
+            let scannedPages = 0;
+
+            try {
+                for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+                    const page = await pdf.getPage(pageNumber);
+                    const content = await page.getTextContent();
+                    const rows = new Map();
+
+                    for (const item of content.items) {
+                        if (!item.str || !item.str.trim()) continue;
+                        const y = Math.round((item.transform ? item.transform[5] : 0) / 4) * 4;
+                        if (!rows.has(y)) rows.set(y, []);
+                        rows.get(y).push({ x: item.transform ? item.transform[4] : 0, str: item.str });
                     }
 
-                    if (fullText.trim().length > 35) {
-                        return fullText;
+                    const pageText = Array.from(rows.keys()).sort((a,b) => b-a)
+                        .map(y => rows.get(y).sort((a,b) => a.x-b.x).map(item => item.str).join(' '))
+                        .join('\n').trim();
+
+                    if (pageText.length >= 25) {
+                        sections.push('--- Pagina ' + pageNumber + ' ---\n' + pageText);
+                    } else {
+                        scannedPages++;
+                        progressBox.classList.remove('hidden');
+                        progressLabel.textContent = 'OCR local: citim pagina ' + pageNumber + ' din ' + pdf.numPages + '...';
+                        const viewport = page.getViewport({ scale: 2 });
+                        const canvas = document.createElement('canvas');
+                        canvas.width = Math.ceil(viewport.width);
+                        canvas.height = Math.ceil(viewport.height);
+                        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+
+                        if (!worker) {
+                            worker = await Tesseract.createWorker('ron+eng', 1, {
+                                logger: message => {
+                                    if (message && typeof message.progress === 'number') {
+                                        const pct = Math.round(((pageNumber - 1 + message.progress) / pdf.numPages) * 100);
+                                        progressBar.style.width = Math.min(99, pct) + '%';
+                                        progressPct.textContent = Math.min(99, pct) + '%';
+                                    }
+                                }
+                            });
+                        }
+                        const result = await worker.recognize(canvas);
+                        sections.push('--- Pagina ' + pageNumber + ' (OCR) ---\n' + (result?.data?.text || ''));
+                        canvas.width = 0;
+                        canvas.height = 0;
                     }
 
-                    // Dacă PDF-ul este o imagine scanată (fără strat text), randăm pagina 1 pe canvas și rulăm OCR
-                    const page1 = await pdf.getPage(1);
-                    const viewport = page1.getViewport({ scale: 2.0 });
-                    const canvas = document.createElement('canvas');
-                    canvas.width = viewport.width;
-                    canvas.height = viewport.height;
-                    await page1.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-
-                    return await new Promise((resolve, reject) => {
-                        canvas.toBlob(async (blob) => {
-                            if (!blob) return reject(new Error('Nu s-a putut converti pagina PDF pentru OCR.'));
-                            try {
-                                const ocrTxt = await runLocalOcrOnImageFile(blob);
-                                resolve(ocrTxt);
-                            } catch (e) {
-                                reject(e);
-                            }
-                        }, 'image/png');
-                    });
-                } catch (e) {
-                    // Fallback simplu decodare text brut din PDF
-                    const rawDecoder = new TextDecoder('latin1').decode(arrayBuffer);
-                    const matches = rawDecoder.match(/\(([^()]{2,})\)/g) || [];
-                    return matches.map(m => m.slice(1, -1)).join(' ');
+                    const pct = Math.round((pageNumber / pdf.numPages) * 100);
+                    progressBar.style.width = pct + '%';
+                    progressPct.textContent = pct + '%';
+                    page.cleanup();
                 }
-            }
-            return '';
-        }
-
-        async function tryGeminiAnalysis(payload) {
-            const apiKey = "";
-            if (!apiKey) return null;
-            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
-            const prompt = `Analizează această factură din România și returnează DOAR un JSON valid cu structura:
-{
-  "category": "Energie Electrică / Gaze Naturale / Internet & Telefonie / Apă / Altele",
-  "providerName": "Nume furnizor",
-  "billingPeriod": "Perioadă",
-  "totalAmount": "0,00 lei",
-  "dueDate": "DD.MM.YYYY",
-  "tldrSummary": "Explicație clară pe scurt în limba română",
-  "consumptionAnalysis": { "totalConsumption": "-", "effectiveUnitPrice": "-", "readingType": "-", "isEstimated": false, "readingExplanation": "-" },
-  "costBreakdownChart": { "actualServiceAmount": "0,00 lei", "actualServicePercentage": 50, "taxesAndFeesAmount": "0,00 lei", "taxesAndFeesPercentage": 50 },
-  "lineItems": [{ "originalName": "-", "plainExplanation": "-", "amount": "0,00 lei", "percentageOfTotal": 10, "tag": "Consum propriu / Rețea & Transport / Taxă Stat / TVA / Abonament / Penalitate / Restanță" }],
-  "tipsAndAlerts": [{ "type": "tip", "title": "-", "description": "-" }]
-}`;
-
-            const parts = [{ text: prompt }];
-            if (payload.text) {
-                parts.push({ text: payload.text });
-            } else if (payload.base64) {
-                parts.push({ inlineData: { mimeType: payload.mimeType, data: payload.base64 } });
+            } finally {
+                if (worker) await worker.terminate();
+                await pdf.destroy();
             }
 
-            const resp = await fetch(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    contents: [{ parts }],
-                    generationConfig: { responseMimeType: "application/json" }
-                })
-            });
-
-            if (!resp.ok) throw new Error('API indisponibil');
-            const json = await resp.json();
-            const textOut = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-            return textOut ? JSON.parse(textOut) : null;
+            if (scannedPages) progressLabel.textContent = 'OCR terminat: ' + scannedPages + ' pagină/pagini scanate din ' + pdf.numPages + '.';
+            return sections.join('\n\n').trim();
         }
 
         // ==========================================
