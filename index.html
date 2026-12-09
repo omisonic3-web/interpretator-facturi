@@ -1047,6 +1047,65 @@ TOTAL DE PLATĂ: 118,40 lei`
             }
         }
 
+        function enhanceOcrImageData(imageData) {
+            const data = imageData.data;
+            const histogram = new Uint32Array(256);
+            let pixelCount = 0;
+            let luminanceSum = 0;
+
+            // Histogramă de luminozitate pentru niveluri adaptate fiecărei fotografii.
+            for (let i = 0; i < data.length; i += 4) {
+                const gray = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+                histogram[gray]++;
+                luminanceSum += gray;
+                pixelCount++;
+            }
+
+            if (!pixelCount) return imageData;
+
+            const percentileValue = percentile => {
+                const target = Math.floor(pixelCount * percentile);
+                let cumulative = 0;
+                for (let value = 0; value < 256; value++) {
+                    cumulative += histogram[value];
+                    if (cumulative >= target) return value;
+                }
+                return 255;
+            };
+
+            const blackPoint = percentileValue(0.015);
+            const whitePoint = percentileValue(0.985);
+            const range = Math.max(1, whitePoint - blackPoint);
+            const average = luminanceSum / pixelCount;
+            // Corecție gamma moderată: luminează fotografiile întunecate și temperează supraexpunerea.
+            const normalizedAverage = Math.max(0, Math.min(1, (average - blackPoint) / range));
+            const gamma = normalizedAverage < 0.43 ? 0.86 : (normalizedAverage > 0.68 ? 1.12 : 1);
+            const lookup = new Uint8ClampedArray(256);
+
+            for (let value = 0; value < 256; value++) {
+                const stretched = Math.max(0, Math.min(1, (value - blackPoint) / range));
+                lookup[value] = Math.round(255 * Math.pow(stretched, gamma));
+            }
+
+            // Păstrăm punctuația fină (virgule și puncte zecimale); evităm pragul alb/negru agresiv.
+            for (let i = 0; i < data.length; i += 4) {
+                const gray = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+                const adjusted = lookup[gray];
+                data[i] = adjusted;
+                data[i + 1] = adjusted;
+                data[i + 2] = adjusted;
+            }
+            return imageData;
+        }
+
+        function enhanceCanvasForOcr(canvas) {
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (!ctx) throw new Error('Nu s-a putut pregăti imaginea pentru OCR.');
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            ctx.putImageData(enhanceOcrImageData(imageData), 0, 0);
+            return canvas;
+        }
+
         function preprocessImageToCanvas(file) {
             return new Promise((resolve, reject) => {
                 const img = new Image();
@@ -1056,12 +1115,13 @@ TOTAL DE PLATĂ: 118,40 lei`
                         const maxDim = 2200;
                         let w = img.naturalWidth || img.width;
                         let h = img.naturalHeight || img.height;
+                        if (!w || !h) throw new Error('Imaginea nu are dimensiuni valide.');
                         if (w > maxDim || h > maxDim) {
                             const scale = maxDim / Math.max(w, h);
                             w = Math.round(w * scale);
                             h = Math.round(h * scale);
                         } else if (w < 1000 && h < 1000) {
-                            // Mărim ușor imaginile mici pentru acuratețe mai bună la cifre
+                            // Mărim ușor imaginile mici pentru o citire mai bună a cifrelor.
                             const scale = Math.min(2, 1400 / Math.max(w, h));
                             w = Math.round(w * scale);
                             h = Math.round(h * scale);
@@ -1070,22 +1130,10 @@ TOTAL DE PLATĂ: 118,40 lei`
                         const canvas = document.createElement('canvas');
                         canvas.width = w;
                         canvas.height = h;
-                        const ctx = canvas.getContext('2d');
+                        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                        if (!ctx) throw new Error('Browserul nu poate pregăti imaginea pentru OCR.');
                         ctx.drawImage(img, 0, 0, w, h);
-
-                        // Grayscale + creștere moderată a contrastului pentru cifre și virgule
-                        const imageData = ctx.getImageData(0, 0, w, h);
-                        const data = imageData.data;
-                        const contrast = 1.28;
-                        const intercept = 128 * (1 - contrast);
-
-                        for (let i = 0; i < data.length; i += 4) {
-                            const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-                            let adj = gray * contrast + intercept;
-                            adj = adj < 0 ? 0 : (adj > 255 ? 255 : adj);
-                            data[i] = data[i + 1] = data[i + 2] = adj;
-                        }
-                        ctx.putImageData(imageData, 0, 0);
+                        enhanceCanvasForOcr(canvas);
                         URL.revokeObjectURL(url);
                         resolve(canvas);
                     } catch (e) {
@@ -1093,9 +1141,9 @@ TOTAL DE PLATĂ: 118,40 lei`
                         reject(e);
                     }
                 };
-                img.onerror = (err) => {
+                img.onerror = () => {
                     URL.revokeObjectURL(url);
-                    reject(err);
+                    reject(new Error('Imaginea nu a putut fi deschisă.'));
                 };
                 img.src = url;
             });
