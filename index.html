@@ -121,6 +121,7 @@
                 </div>
             </div>
             <div class="flex items-center gap-2">
+                <button type="button" onclick="showHistory()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-navy-900 bg-slate-100 hover:bg-slate-200 transition-colors" aria-label="Deschide istoricul facturilor"><i class="fa-solid fa-clock-rotate-left"></i><span class="hidden sm:inline">Istoric</span></button>
                 <span id="engine-status-badge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                     <i class="fa-solid fa-microchip"></i> OCR Local (Fără AI)
                 </span>
@@ -147,6 +148,23 @@
                 <i class="fa-solid fa-xmark"></i>
             </button>
         </div>
+
+        <!-- Istoric local: se salvează doar rezultatele interpretării, nu fișierul sau textul OCR brut. -->
+        <section id="history-section" class="hidden space-y-5 fade-in">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div><h2 class="text-2xl font-extrabold text-navy-900">Istoric facturi</h2><p class="text-sm text-slate-500 mt-1">Rapoartele rămân salvate numai în acest browser.</p></div>
+                <div class="flex gap-2">
+                    <button type="button" onclick="clearHistory()" class="px-3 py-2 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100"><i class="fa-solid fa-trash-can mr-1"></i>Șterge istoricul</button>
+                    <button type="button" onclick="closeHistory()" class="px-4 py-2 rounded-xl text-sm font-bold text-white bg-navy-900 hover:bg-navy-800">Înapoi</button>
+                </div>
+            </div>
+            <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+                <label for="history-search" class="block text-xs font-bold text-slate-600 mb-2">Caută după furnizor, categorie sau perioadă</label>
+                <input id="history-search" type="search" oninput="renderHistoryList()" placeholder="Ex.: Hidroelectrica, gaze, noiembrie..." class="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm focus:border-emerald-500 focus:outline-none">
+            </div>
+            <div id="history-list" class="space-y-3"></div>
+            <p id="history-storage-note" class="text-xs text-slate-400 text-center"></p>
+        </section>
 
         <!-- SECȚIUNEA 1: Încărcare / Introducere Factură -->
         <section id="input-section" class="fade-in">
@@ -1508,6 +1526,7 @@ TOTAL DE PLATĂ: 118,40 lei`
         function renderDashboard(data, modeLabel = "Analiză completă", rawExtractedText = "") {
             currentAnalysisData = data;
             currentAnalysisModeLabel = modeLabel;
+            saveCurrentAnalysisToHistory(data, modeLabel);
             stopLoadingAnimation();
             document.getElementById('ocr-progress-box').classList.add('hidden');
 
@@ -1664,8 +1683,138 @@ TOTAL DE PLATĂ: 118,40 lei`
             chevs.forEach(c => c.classList.toggle('chevron-open', allExpanded));
         }
 
+        // ==========================================
+        // ISTORIC LOCAL PRIVAT (fără fișiere sau OCR brut)
+        // ==========================================
+        const HISTORY_STORAGE_KEY = 'interpretatorFacturi.history.v1';
+        const HISTORY_MAX_ITEMS = 40;
+        let activeHistoryId = null;
+
+        function readInvoiceHistory() {
+            try {
+                const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+                if (!raw) return [];
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed.filter(x => x && x.id && x.data) : [];
+            } catch (error) {
+                console.warn('Istoricul local nu poate fi citit:', error);
+                return [];
+            }
+        }
+
+        function writeInvoiceHistory(items) {
+            try {
+                localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, HISTORY_MAX_ITEMS)));
+                return true;
+            } catch (error) {
+                console.warn('Istoricul local nu a putut fi salvat:', error);
+                showToast('Spațiul local este indisponibil sau plin. Exportă raportul și eliberează spațiu.', true);
+                return false;
+            }
+        }
+
+        function saveCurrentAnalysisToHistory(data, modeLabel) {
+            if (!data || typeof data !== 'object') return;
+            const items = readInvoiceHistory();
+            const id = activeHistoryId || (window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'inv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+            const record = {
+                id,
+                savedAt: new Date().toISOString(),
+                providerName: data.providerName || 'Furnizor necunoscut',
+                category: data.category || 'Factură',
+                billingPeriod: data.billingPeriod || '',
+                dueDate: data.dueDate || '',
+                totalAmount: data.totalAmount || '',
+                totalWasDetected: data.validation ? data.validation.totalWasDetected : null,
+                modeLabel: modeLabel || 'Analiză locală',
+                data
+            };
+            const next = [record, ...items.filter(item => item.id !== id)].slice(0, HISTORY_MAX_ITEMS);
+            if (writeInvoiceHistory(next)) activeHistoryId = id;
+        }
+
+        function showHistory() {
+            document.getElementById('input-section').classList.add('hidden');
+            document.getElementById('loading-section').classList.add('hidden');
+            document.getElementById('results-section').classList.add('hidden');
+            document.getElementById('history-section').classList.remove('hidden');
+            renderHistoryList();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function closeHistory() {
+            document.getElementById('history-section').classList.add('hidden');
+            if (currentAnalysisData) document.getElementById('results-section').classList.remove('hidden');
+            else document.getElementById('input-section').classList.remove('hidden');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function renderHistoryList() {
+            const container = document.getElementById('history-list');
+            if (!container) return;
+            const query = (document.getElementById('history-search')?.value || '').trim().toLocaleLowerCase('ro-RO');
+            const all = readInvoiceHistory();
+            const filtered = all.filter(item => [item.providerName, item.category, item.billingPeriod, item.dueDate, item.totalAmount]
+                .some(value => String(value || '').toLocaleLowerCase('ro-RO').includes(query)));
+            if (!filtered.length) {
+                container.innerHTML = '<div class="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500">' +
+                    (all.length ? 'Nu există facturi care să corespundă căutării.' : 'Nu ai încă facturi salvate. Analizează o factură pentru a crea primul raport.') + '</div>';
+            } else {
+                container.innerHTML = filtered.map(item => {
+                    const safeId = escapeHtml(item.id);
+                    const status = item.totalWasDetected === false
+                        ? '<span class="text-amber-700 bg-amber-50 px-2 py-1 rounded-lg text-[11px] font-bold">Total estimat</span>'
+                        : '<span class="text-emerald-700 bg-emerald-50 px-2 py-1 rounded-lg text-[11px] font-bold">Raport salvat</span>';
+                    return `<article class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="min-w-0"><div class="flex flex-wrap items-center gap-2"><h3 class="font-extrabold text-navy-900">${escapeHtml(item.providerName)}</h3>${status}</div>
+                        <p class="text-xs text-slate-500 mt-1">${escapeHtml(item.category)} · Perioada: ${escapeHtml(item.billingPeriod || '-')} · Scadență: ${escapeHtml(item.dueDate || '-')}</p>
+                        <p class="text-xs text-slate-400 mt-1">Salvat: ${escapeHtml(new Date(item.savedAt).toLocaleString('ro-RO'))}</p></div>
+                        <div class="flex items-center gap-2 shrink-0"><strong class="text-lg text-navy-900">${escapeHtml(item.totalAmount || '-')}</strong>
+                        <button type="button" data-history-open="${safeId}" onclick="openHistoryItem(this.dataset.historyOpen)" class="px-3 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700">Deschide</button>
+                        <button type="button" data-history-delete="${safeId}" onclick="deleteHistoryItem(this.dataset.historyDelete)" aria-label="Șterge factura" class="px-3 py-2 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100"><i class="fa-solid fa-trash-can"></i></button></div>
+                    </article>`;
+                }).join('');
+            }
+            const note = document.getElementById('history-storage-note');
+            if (note) note.textContent = `${all.length} din maximum ${HISTORY_MAX_ITEMS} rapoarte păstrate pe acest dispozitiv. Istoricul nu se sincronizează între dispozitive.`;
+        }
+
+        function openHistoryItem(id) {
+            const item = readInvoiceHistory().find(entry => entry.id === id);
+            if (!item) { showToast('Raportul nu mai există în istoric.', true); renderHistoryList(); return; }
+            activeHistoryId = item.id;
+            document.getElementById('history-section').classList.add('hidden');
+            lastExtractedRawText = '';
+            renderDashboard(item.data, item.modeLabel || 'Raport din istoric', '');
+        }
+
+        function deleteHistoryItem(id) {
+            const items = readInvoiceHistory();
+            if (!items.some(item => item.id === id)) return;
+            if (!confirm('Ștergi definitiv acest raport din istoricul local?')) return;
+            writeInvoiceHistory(items.filter(item => item.id !== id));
+            if (activeHistoryId === id) activeHistoryId = null;
+            renderHistoryList();
+        }
+
+        function clearHistory() {
+            const items = readInvoiceHistory();
+            if (!items.length) { showToast('Istoricul este deja gol.'); return; }
+            if (!confirm('Ștergi toate rapoartele salvate în acest browser? Acțiunea nu poate fi anulată.')) return;
+            try {
+                localStorage.removeItem(HISTORY_STORAGE_KEY);
+                activeHistoryId = null;
+                renderHistoryList();
+                showToast('Istoricul local a fost șters.');
+            } catch (error) {
+                showToast('Nu s-a putut șterge istoricul local.', true);
+            }
+        }
+
         function resetApp() {
             stopLoadingAnimation();
+            activeHistoryId = null;
+            document.getElementById('history-section')?.classList.add('hidden');
             clearFile();
             lastExtractedRawText = '';
             currentAnalysisData = null;
