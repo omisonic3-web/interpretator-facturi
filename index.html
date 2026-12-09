@@ -428,6 +428,7 @@
                     <div class="bg-navy-800 border border-slate-700 rounded-2xl p-4 sm:px-6 text-left md:text-right shrink-0">
                         <span class="text-xs text-slate-400 block font-semibold uppercase tracking-wide">Total de plată</span>
                         <span id="res-total" class="text-3xl sm:text-4xl font-extrabold text-emerald-400 tracking-tight block my-0.5">0,00 lei</span>
+                        <span id="res-total-status" class="text-[11px] text-slate-400 block mb-1">Valoare extrasă din document</span>
                         <span id="res-due-date" class="text-xs text-slate-300 block font-medium">
                             Scadent la: -
                         </span>
@@ -1532,6 +1533,14 @@ TOTAL DE PLATĂ: 118,40 lei`
             document.getElementById('res-provider').textContent = data.providerName || 'Furnizor';
             document.getElementById('res-period').innerHTML = `<i class="fa-regular fa-calendar text-emerald-400"></i> <span>Perioada: ${escapeHtml(data.billingPeriod || '-')}</span>`;
             document.getElementById('res-total').textContent = data.totalAmount || '0,00 lei';
+            const totalStatus = document.getElementById('res-total-status');
+            if (totalStatus) {
+                const totalDetected = data.validation ? data.validation.totalWasDetected !== false : true;
+                totalStatus.textContent = totalDetected ? 'Total identificat în document' : 'Total estimat din linii — verificare manuală necesară';
+                totalStatus.className = totalDetected
+                    ? 'text-[11px] text-emerald-300 block mb-1'
+                    : 'text-[11px] text-amber-300 font-bold block mb-1';
+            }
             document.getElementById('res-due-date').textContent = `Scadent la: ${data.dueDate || '-'}`;
             document.getElementById('res-tldr-explanation').textContent = data.tldrSummary || '';
 
