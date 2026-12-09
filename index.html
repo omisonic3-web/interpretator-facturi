@@ -1334,7 +1334,7 @@ TOTAL DE PLATĂ: 118,40 lei`
                     explanation: 'Costul transportului energiei sau gazelor prin rețeaua națională de la producător până în județul tău.'
                 };
             }
-            if (/taxe?\b|contributie|contribuție|acciza|acciză|cogenerare|taxa radio|taxa tv/.test(lower)) {
+            if (/tax[ăa]e?\b|contributie|contribuție|acciza|acciză|cogenerare|taxa radio|taxa tv/.test(lower)) {
                 return {
                     tag: 'Taxă Stat / TVA',
                     explanation: 'Taxă sau contribuție reglementată de stat inclusă în structura facturii.'
