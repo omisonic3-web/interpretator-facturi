@@ -2156,6 +2156,14 @@ TOTAL DE PLATĂ: 118,40 lei`
             <div class="stat-label">Consum & Tip Citire</div>
             <div class="stat-val">${escapeHtml(cons.totalConsumption || '-')} • ${escapeHtml(cons.readingType || '-')}</div>
         </div>
+        <div class="stat">
+            <div class="stat-label">Cost final mediu</div>
+            <div class="stat-val">${escapeHtml(cons.effectiveUnitPrice || '-')}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Tarif unitar identificat pe factură</div>
+            <div class="stat-val">${escapeHtml(cons.contractualUnitTariff?.display || 'Neidentificat')}</div>
+        </div>
     </div>
 
     <h2 style="font-size:16px;margin-bottom:6px;">Defalcare Linie cu Linie</h2>
