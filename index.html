@@ -1398,7 +1398,7 @@ TOTAL DE PLATĂ: 118,40 lei`
 
             const extractedItems = [];
             const excludedFinancialRows = /^(?:baza\s+de\s+impozitare|total\s+bază\s+impozabilă|total\s+baza\s+impozabila|valoare\s+fără\s+tva|valoare\s+fara\s+tva|subtotal|sold\s+anterior\s+neachitat\s*:\s*0)/i;
-            const technicalRows = /index\s+(?:vechi|nou)|consum\s+(?:total\s+)?facturat|consum\s+măsurat|consum\s+masurat|putere\s+calorifică|putere\s+calorifica|\bpcs\b|energie\s+consumată\s+convertită|energie\s+consumata\s+convertita/i;
+            const technicalRows = /index\s+(?:vechi|nou)|consum\s+măsurat|consum\s+masurat|putere\s+calorifică|putere\s+calorifica|\bpcs\b|energie\s+consumată\s+convertită|energie\s+consumata\s+convertita/i;
 
             for (const line of lines) {
                 if (excludedFinancialRows.test(line) || technicalRows.test(line) || isNonFinancialTechnicalRow(line)) continue;
