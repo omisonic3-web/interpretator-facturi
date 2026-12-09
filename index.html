@@ -1364,10 +1364,16 @@ TOTAL DE PLATĂ: 118,40 lei`
             };
             const dateToken = String.raw`(?:\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{1,2}-\d{1,2})`;
             const periodRegex = new RegExp(`(${dateToken})\\s*(?:-|–|până la|la)\\s*(${dateToken})`, 'i');
-            const periodMatch = sourceText.match(periodRegex);
+            // Prioritizăm intervalele de pe rânduri etichetate explicit ca perioadă de facturare/consum.
+            const periodLabel = /perioad[ăa].{0,35}(?:factur|consum|servici)|(?:factur|consum).{0,35}perioad[ăa]/i;
+            const labeledPeriodLine = lines.find(line => periodLabel.test(line) && periodRegex.test(line));
+            const fallbackPeriodLine = labeledPeriodLine || lines.find(line => /perioad[ăa]/i.test(line) && periodRegex.test(line));
+            const periodMatch = fallbackPeriodLine ? fallbackPeriodLine.match(periodRegex) : null;
             const periodStart = periodMatch && parseInvoiceDateToken(periodMatch[1]);
             const periodEnd = periodMatch && parseInvoiceDateToken(periodMatch[2]);
-            const billingPeriod = periodStart && periodEnd ? `${periodStart} - ${periodEnd}` : 'Perioada curentă de facturare';
+            const billingPeriod = periodStart && periodEnd
+                ? `${periodStart} - ${periodEnd}`
+                : 'Perioada neidentificată — verifică documentul';
             const dueRegex = new RegExp(`(?:scadent[ăa]?|scadenței|termen de plat[ăa]|data scadent[ăa])\\s*[:|-]?\\s*(${dateToken})`, 'i');
             const dueMatch = sourceText.match(dueRegex);
             const dueDate = dueMatch && parseInvoiceDateToken(dueMatch[1]) ? parseInvoiceDateToken(dueMatch[1]) : 'Verifică pe document';
