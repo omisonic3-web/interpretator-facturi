@@ -1836,16 +1836,29 @@ TOTAL DE PLATĂ: 118,40 lei`
                 return acc + n;
             }, 0);
 
-            document.getElementById('hero-service-amount').textContent = chart.actualServiceAmount || '0,00 lei';
-            document.getElementById('hero-service-pct').textContent = `${chart.actualServicePercentage || 0}% din total`;
-            document.getElementById('hero-taxes-amount').textContent = chart.taxesAndFeesAmount || '0,00 lei';
-            document.getElementById('hero-taxes-pct').textContent = `${chart.taxesAndFeesPercentage || 0}% din total`;
+            // Recalculăm ponderile la afișare din liniile salvate, nu reutilizăm
+            // procente vechi/cache-uite care pot produce 100% + 15%.
+            const serviceAmount = roundMoney(items.reduce((sum, item) => {
+                const amount = typeof item.numericAmount === 'number' ? item.numericAmount : (parseRomanianNumber(item.amount) || 0);
+                return sum + (item.tag === 'Consum propriu' || item.tag === 'Abonament' ? amount : 0);
+            }, 0));
+            const taxesAmount = roundMoney(items.reduce((sum, item) => {
+                const amount = typeof item.numericAmount === 'number' ? item.numericAmount : (parseRomanianNumber(item.amount) || 0);
+                return sum + (item.tag === 'Consum propriu' || item.tag === 'Abonament' ? 0 : amount);
+            }, 0));
+            const chartBase = Math.abs(serviceAmount) + Math.abs(taxesAmount);
+            const actualPct = chartBase > 0 ? Math.round((Math.abs(serviceAmount) / chartBase) * 100) : 0;
+            const taxesPct = chartBase > 0 ? 100 - actualPct : 0;
+
+            document.getElementById('hero-service-amount').textContent = formatLei(serviceAmount);
+            document.getElementById('hero-service-pct').textContent = `${actualPct}% din liniile recunoscute`;
+            document.getElementById('hero-taxes-amount').textContent = formatLei(taxesAmount);
+            document.getElementById('hero-taxes-pct').textContent = `${taxesPct}% din liniile recunoscute`;
             document.getElementById('hero-lines-sum').textContent = formatLei(linesNumericSum);
             document.getElementById('hero-lines-status').textContent = `${items.length} ${items.length === 1 ? 'linie identificată' : 'linii identificate'}`;
 
-            // Bară vizuală Consum Real vs Taxe
-            const actualPct = Math.min(100, Math.max(0, Number(chart.actualServicePercentage) || 0));
-            const taxesPct = Math.min(100, Math.max(0, Number(chart.taxesAndFeesPercentage) || 0));
+            // Bară vizuală: procentele sunt complementare și însumează 100%.
+
 
             const barActual = document.getElementById('bar-actual-cost');
             const barTaxes = document.getElementById('bar-taxes-fees');
@@ -1854,9 +1867,9 @@ TOTAL DE PLATĂ: 118,40 lei`
             barTaxes.style.width = `${taxesPct}%`;
             barTaxes.textContent = taxesPct >= 12 ? `${taxesPct}%` : '';
 
-            document.getElementById('chart-service-val').textContent = chart.actualServiceAmount || '0,00 lei';
+            document.getElementById('chart-service-val').textContent = formatLei(serviceAmount);
             document.getElementById('chart-service-pct').textContent = `${actualPct}%`;
-            document.getElementById('chart-taxes-val').textContent = chart.taxesAndFeesAmount || '0,00 lei';
+            document.getElementById('chart-taxes-val').textContent = formatLei(taxesAmount);
             document.getElementById('chart-taxes-pct').textContent = `${taxesPct}%`;
             const chartBasisNote = document.getElementById('chart-basis-note');
             if (chartBasisNote) {
