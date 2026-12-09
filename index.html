@@ -1288,7 +1288,7 @@ TOTAL DE PLATĂ: 118,40 lei`
         }
 
         function normalizeOcrAmountToken(token) {
-            // Corectăm confuziile OCR doar în interiorul unui token numeric, niciodată în textul facturii.
+            // Corectăm confuziile OCR doar în tokenuri numerice, nu în textul facturii.
             const normalized = String(token || '').replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
             if (!/^-?(?:\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})|\d+(?:,\d{2}|\.\d{2}))$/.test(normalized)) return null;
             return normalized;
@@ -1646,10 +1646,9 @@ TOTAL DE PLATĂ: 118,40 lei`
             const source = String(line || '').trim();
             if (!source || isNonFinancialTechnicalRow(source)) return null;
 
-            // Sumele cu monedă explicită sunt preferate, dar nu acceptăm rânduri tehnice.
-            const amountPattern = '-?[0-9OoIl|]{1,3}(?:[.\\s][0-9OoIl|]{3})*(?:,[0-9OoIl|]{2}|\\.[0-9OoIl|]{2})|-?[0-9OoIl|]+(?:,[0-9OoIl|]{2}|\\.[0-9OoIl|]{2})';
+            // O sumă cu monedă trebuie să fie la finalul rândului și să aibă doi zecimali.
+            const amountPattern = '-?[\\dOoIl|]{1,3}(?:[.\\s][\\dOoIl|]{3})*(?:,[\\dOoIl|]{2}|\\.[\\dOoIl|]{2})|-?[\\dOoIl|]+(?:,[\\dOoIl|]{2}|\\.[\\dOoIl|]{2})';
             const currencyMatch = source.match(new RegExp('(' + amountPattern + ')\\s*(?:lei|ron)\\s*
-        }
 
         function getInvoiceTotalPriority(line) {
             const normalized = String(line || '').toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -2461,9 +2460,8 @@ TOTAL DE PLATĂ: 118,40 lei`
                 return token ? parseRomanianNumber(token) : null;
             }
 
-            // Fără monedă acceptăm doar etichete recognoscibile de cost și valori valide.
+            // Fără monedă acceptăm doar etichete de cost recognoscibile și valori explicite.
             const labelMatch = source.match(new RegExp('^(.{3,100}?)\\s*[:=]\\s*(' + amountPattern + ')\\s*
-        }
 
         function getInvoiceTotalPriority(line) {
             const normalized = String(line || '').toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -3269,10 +3267,10 @@ TOTAL DE PLATĂ: 118,40 lei`
     </script>
 </body>
 </html>
-,'i'));
+, 'i'));
             if (!labelMatch) return null;
-            const label = labelMatch[1].toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '');
-            const costLabel = /\\b(?:energie|consum|furnizare|distributie|transport|servicii|tarif|abonament|taxa|tva|acciza|certificate verzi|cogenerare|penalitati|dobanda|regularizare|ajustare|contributie|chirie|echipament|internet|telefonie|gaze|electricitate|canalizare|apa)\\b/i;
+            const label = labelMatch[1].toLocaleLowerCase('ro-RO').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+            const costLabel = /\b(?:energie|consum|furnizare|distributie|transport|servicii|tarif|abonament|taxa|tva|acciza|certificate verzi|cogenerare|penalitati|dobanda|regularizare|ajustare|contributie|chirie|echipament|internet|telefonie|gaze|electricitate|canalizare|apa)\b/i;
             if (!costLabel.test(label)) return null;
             const token = normalizeOcrAmountToken(labelMatch[2]);
             return token ? parseRomanianNumber(token) : null;
