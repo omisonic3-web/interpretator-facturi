@@ -552,9 +552,14 @@
                                 <span id="res-consumption-total" class="text-base sm:text-lg font-extrabold text-navy-900 block mt-0.5">-</span>
                             </div>
                             <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-                                <span class="text-[11px] font-bold uppercase text-slate-500 block">Preț Unitar Efectiv</span>
+                                <span class="text-[11px] font-bold uppercase text-slate-500 block">Cost final mediu</span>
                                 <span id="res-unit-price" class="text-base sm:text-lg font-extrabold text-emerald-700 block mt-0.5">-</span>
                             </div>
+                        </div>
+                        <div class="mt-3 p-3.5 rounded-2xl bg-blue-50 border border-blue-200">
+                            <span class="text-[11px] font-bold uppercase text-blue-700 block">Tarif unitar identificat pe factură</span>
+                            <span id="res-contractual-tariff" class="text-base font-extrabold text-blue-900 block mt-0.5">Neidentificat</span>
+                            <span class="text-xs text-blue-800 block mt-1">Se afișează numai când factura conține explicit un tarif/preț unitar și unitatea de măsură. Nu este calculat din total.</span>
                         </div>
 
                         <div id="reading-explanation-box" class="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-700 leading-relaxed">
@@ -1192,6 +1197,22 @@ TOTAL DE PLATĂ: 118,40 lei`
             return Number.isFinite(val) ? val : null;
         }
 
+        function extractContractualUnitTariff(lines) {
+            // Acceptăm doar un tarif explicit etichetat și exprimat pe unitate; nu deducem tariful din total.
+            const labelPattern = /(?:pre[țt](?:\s+unitar)?|tarif(?:\s+unitar)?|cost\s+unitar)/i;
+            for (const rawLine of (Array.isArray(lines) ? lines : [])) {
+                const line = String(rawLine || '').replace(/\s+/g, ' ').trim();
+                if (!labelPattern.test(line)) continue;
+                const match = line.match(/(?:pre[țt](?:\s+unitar)?|tarif(?:\s+unitar)?|cost\s+unitar)[^0-9]{0,60}([0-9][0-9.,]*)\s*(?:lei\s*)?\/\s*(kwh|mc|m3)\b/i);
+                if (!match) continue;
+                const value = parseRomanianNumber(match[1]);
+                if (!Number.isFinite(value) || value <= 0 || value > 100000) continue;
+                const unit = /^kwh$/i.test(match[2]) ? 'kWh' : 'mc';
+                return { value, unit, display: value.toLocaleString('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 5 }) + ' lei / ' + unit, sourceLine: line };
+            }
+            return null;
+        }
+
         function parseRomanianQuantity(value) {
             if (value === null || value === undefined) return null;
             let clean = String(value).trim().replace(/\s+/g, '');
@@ -1438,6 +1459,7 @@ TOTAL DE PLATĂ: 118,40 lei`
                 if (match) { const value = parseRomanianQuantity(match[1].trim()); if (value !== null && value > 0) mcQuantity = { raw: match[1].trim(), value }; }
             }
 
+            const contractualUnitTariff = extractContractualUnitTariff(lines);
             let totalConsumption = 'Conform abonament / factură';
             let effectiveUnitPrice = totalValue > 0 ? formatLei(totalValue) : '-';
             if (category === 'Gaze Naturale' && (mcQuantity || kwhQuantity)) {
@@ -1483,7 +1505,7 @@ TOTAL DE PLATĂ: 118,40 lei`
                 totalAmount: formatLei(totalValue),
                 dueDate,
                 tldrSummary: `Factura emisă de ${providerName} are ${totalWasDetected ? 'un total de plată identificat' : 'un total estimat din liniile extrase (neconfirmat pe document)'} de ${formatLei(totalValue)} (scadență: ${dueDate}). Au fost identificate ${extractedItems.length} linii de cost: ${formatLei(actualServiceSum)} (${actualPct}%) serviciu/consum și ${formatLei(taxesAndFeesSum)} (${taxesPct}%) taxe și alte costuri.${hasLineItems && totalWasDetected && !reconciliationOk ? ` Atenție: diferență de reconciliere ${formatLei(Math.abs(reconciliationDifference))}.` : ''}`,
-                consumptionAnalysis: { totalConsumption, effectiveUnitPrice, readingType, isEstimated, readingExplanation },
+                consumptionAnalysis: { totalConsumption, effectiveUnitPrice, contractualUnitTariff, readingType, isEstimated, readingExplanation },
                 costBreakdownChart: {
                     actualServiceAmount: formatLei(actualServiceSum),
                     actualServicePercentage: actualPct,
@@ -1648,6 +1670,8 @@ TOTAL DE PLATĂ: 118,40 lei`
             const cons = data.consumptionAnalysis || {};
             document.getElementById('res-consumption-total').textContent = cons.totalConsumption || '-';
             document.getElementById('res-unit-price').textContent = cons.effectiveUnitPrice || '-';
+            const tariffElement = document.getElementById('res-contractual-tariff');
+            if (tariffElement) tariffElement.textContent = cons.contractualUnitTariff?.display || 'Neidentificat pe factură';
             document.getElementById('reading-explanation-box').textContent = cons.readingExplanation || '';
 
             const readingBadge = document.getElementById('reading-badge');
@@ -2194,7 +2218,8 @@ TOTAL DE PLATĂ: 118,40 lei`
                 ['Data scadentă', d.dueDate || ''],
                 ['Total de plată', d.totalAmount || ''],
                 ['Consum facturat', cons.totalConsumption || ''],
-                ['Preț unitar efectiv', cons.effectiveUnitPrice || ''],
+                ['Cost final mediu', cons.effectiveUnitPrice || ''],
+                ['Tarif unitar identificat pe factură', cons.contractualUnitTariff?.display || 'Neidentificat'],
                 ['Tip citire', cons.readingType || ''],
                 ['Consum / Serviciu real', `${chart.actualServiceAmount || '-'} (${chart.actualServicePercentage || 0}%)`],
                 ['Taxe, TVA și rețea', `${chart.taxesAndFeesAmount || '-'} (${chart.taxesAndFeesPercentage || 0}%)`],
